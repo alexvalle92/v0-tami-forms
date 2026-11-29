@@ -119,6 +119,38 @@ describe("getContainer (ligação das dependências do pós-pagamento)", () => {
     expect(on.runner).toBeTypeOf("function")
   })
 
+  it("expõe a liberação do plano e só liga a liberação automática na rodada com minutos > 0", async () => {
+    expect(getContainer().releaseMealPlan).toBeTypeOf("function")
+
+    // Captura as dependências que o container entrega à rodada, sem rodar nada contra o banco.
+    const runJobsDeps = async (env: Record<string, string>) => {
+      vi.resetModules()
+      delete globals.__tamiFormsContainer
+      Object.assign(process.env, env)
+      const captured: { releaseDue?: unknown }[] = []
+      vi.doMock("@/lib/jobs/run-jobs", async (importOriginal) => {
+        const original = await importOriginal<typeof import("@/lib/jobs/run-jobs")>()
+        return {
+          ...original,
+          createRunJobs: (deps: Parameters<typeof original.createRunJobs>[0]) => {
+            captured.push(deps)
+            return original.createRunJobs(deps)
+          },
+        }
+      })
+      const { getContainer: getFreshContainer } = await import("@/lib/container")
+      const c = getFreshContainer()
+      expect(c.releaseMealPlan).toBeTypeOf("function")
+      vi.doUnmock("@/lib/jobs/run-jobs")
+      return captured[0]
+    }
+
+    // Padrão (90 minutos): a etapa entra na rodada.
+    expect((await runJobsDeps({})).releaseDue).toBeTypeOf("function")
+    // 0 desliga: sem a etapa, `autoReleaseAt` com 0 minutos liberaria tudo na hora.
+    expect((await runJobsDeps({ PLAN_AUTO_RELEASE_MINUTES: "0" })).releaseDue).toBeUndefined()
+  })
+
   it("expõe um limite próprio para o espelho dos eventos da Meta", () => {
     const c = getContainer()
     expect(c.metaEventsRateLimiter).toBeDefined()

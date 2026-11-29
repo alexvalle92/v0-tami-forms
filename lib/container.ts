@@ -11,6 +11,7 @@ import { createDataManagerClient, type DataManagerClient } from "@/lib/google-ad
 import { createRateLimiter, type RateLimiter } from "@/lib/http/rate-limit"
 import { createMetaCapiClient, type MetaCapiClient } from "@/lib/meta/capi"
 import { createEnqueueExpiryReminders } from "@/lib/jobs/expiry-reminders"
+import { createReleaseDuePlans } from "@/lib/jobs/release-due-plans"
 import { createApplyPaymentDiscounts } from "@/lib/jobs/payment-discounts"
 import { createRetryFailed, type RetryTarget } from "@/lib/jobs/retry-failed"
 import { createPurgeObservability } from "@/lib/jobs/purge-observability"
@@ -28,6 +29,7 @@ import { createDispatchForQuizResponse } from "@/lib/services/dispatch-for-quiz-
 import { createDispatchNotification, type DispatchNotification } from "@/lib/services/dispatch-notification"
 import { createGeneratePlan, createRunPlanGeneration } from "@/lib/services/generate-plan"
 import { createHandleAsaasEvent, type HandledEvent } from "@/lib/services/handle-asaas-event"
+import { createReleaseMealPlan, type ReleaseMealPlan } from "@/lib/services/release-meal-plan"
 import {
   createSendGoogleAdsConversion,
   type SendGoogleAdsConversion,
@@ -42,6 +44,7 @@ const JOB_LIMITS = { payments: 20, plans: 3, notifications: 50 }
 const META_CONVERSIONS_PER_ROUND = 20
 const GOOGLE_ADS_CONVERSIONS_PER_ROUND = 20
 const DISCOUNTS_PER_ROUND = 50
+const RELEASES_PER_ROUND = 20
 const SUBMIT_RATE_LIMIT = { limit: 5, windowMs: 60_000 }
 const EVENTS_RATE_LIMIT = { limit: 120, windowMs: 60_000 }
 const META_EVENTS_RATE_LIMIT = { limit: 60, windowMs: 60_000 }
@@ -58,6 +61,8 @@ export type Container = {
   syncPayment: SyncPayment
   dispatchNotification: DispatchNotification
   dispatchForQuizResponse: (quizResponseId: string) => Promise<void>
+  /** Libera o plano aguardando liberação (usado por `POST /api/meal-plans/release` e pela rodada do job). */
+  releaseMealPlan: ReleaseMealPlan
   /** Aplica um evento do webhook do Asaas (usado por `POST /api/webhooks/asaas`). */
   handleAsaasEvent: (e: PaymentEventInput) => Promise<HandledEvent>
   /** Gera o plano e despacha as notificações do envio; nunca lança. */
@@ -243,6 +248,23 @@ function buildContainer(): Container {
         log,
       })
     : undefined
+  const releaseMealPlan = createReleaseMealPlan({ mealPlans: repos.mealPlans, channels, log, now })
+  // Com 0 minutos a liberação automática está desligada: a etapa nem entra na rodada (`autoReleaseAt` liberaria tudo na hora).
+  const releaseDue =
+    env.PLAN_AUTO_RELEASE_MINUTES > 0
+      ? createReleaseDuePlans({
+          mealPlans: repos.mealPlans,
+          release: releaseMealPlan,
+          config: {
+            minutes: env.PLAN_AUTO_RELEASE_MINUTES,
+            start: env.PLAN_AUTO_RELEASE_START,
+            end: env.PLAN_AUTO_RELEASE_END,
+          },
+          limit: RELEASES_PER_ROUND,
+          now,
+          log,
+        })
+      : undefined
   const runJobs = createRunJobs({
     payments,
     planGenerations,
@@ -251,6 +273,7 @@ function buildContainer(): Container {
     generatePlan,
     dispatchNotification,
     enqueueExpiryReminders,
+    releaseDue,
     discounts: applyPaymentDiscounts,
     purge: createPurgeObservability({
       analytics: repos.analytics,
@@ -290,6 +313,7 @@ function buildContainer(): Container {
     syncPayment,
     dispatchNotification,
     dispatchForQuizResponse,
+    releaseMealPlan,
     handleAsaasEvent,
     runPlanGeneration,
     noticeAdmin,
