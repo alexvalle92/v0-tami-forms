@@ -254,3 +254,45 @@ describe("parseEnv: desconto na cobrança", () => {
     expect(() => parseEnv({ ...on, PAYMENT_DISCOUNT_DUE_DAYS: "0" })).toThrow(/PAYMENT_DISCOUNT_DUE_DAYS/)
   })
 })
+
+describe("parseEnv: liberação automática do plano", () => {
+  it("sem as variáveis ou em branco: usa os padrões", () => {
+    for (const env of [
+      parseEnv(valid),
+      parseEnv({ ...valid, PLAN_AUTO_RELEASE_MINUTES: "", PLAN_AUTO_RELEASE_START: "", PLAN_AUTO_RELEASE_END: "" }),
+    ]) {
+      expect(env.PLAN_AUTO_RELEASE_MINUTES).toBe(90)
+      expect(env.PLAN_AUTO_RELEASE_START).toBe("08:00")
+      expect(env.PLAN_AUTO_RELEASE_END).toBe("19:00")
+    }
+  })
+
+  it("lê os minutos, inclusive 0 (desliga)", () => {
+    expect(parseEnv({ ...valid, PLAN_AUTO_RELEASE_MINUTES: "0" }).PLAN_AUTO_RELEASE_MINUTES).toBe(0)
+    expect(parseEnv({ ...valid, PLAN_AUTO_RELEASE_MINUTES: "120" }).PLAN_AUTO_RELEASE_MINUTES).toBe(120)
+  })
+
+  it("lê o horário comercial configurado", () => {
+    const env = parseEnv({ ...valid, PLAN_AUTO_RELEASE_START: "09:30", PLAN_AUTO_RELEASE_END: "18:00" })
+    expect(env.PLAN_AUTO_RELEASE_START).toBe("09:30")
+    expect(env.PLAN_AUTO_RELEASE_END).toBe("18:00")
+  })
+
+  it("rejeita minutos inválidos citando a variável", () => {
+    for (const minutes of ["-1", "1.5", "abc"]) {
+      expect(() => parseEnv({ ...valid, PLAN_AUTO_RELEASE_MINUTES: minutes })).toThrow(/PLAN_AUTO_RELEASE_MINUTES/)
+    }
+  })
+
+  it("rejeita início fora do formato HH:MM", () => {
+    for (const start of ["8:00", "24:00", "08:60"]) {
+      expect(() => parseEnv({ ...valid, PLAN_AUTO_RELEASE_START: start })).toThrow(/PLAN_AUTO_RELEASE_START/)
+    }
+  })
+
+  it("rejeita fim igual ou anterior ao início", () => {
+    const start = { ...valid, PLAN_AUTO_RELEASE_START: "08:00" }
+    expect(() => parseEnv({ ...start, PLAN_AUTO_RELEASE_END: "08:00" })).toThrow(/PLAN_AUTO_RELEASE_END/)
+    expect(() => parseEnv({ ...start, PLAN_AUTO_RELEASE_END: "07:00" })).toThrow(/PLAN_AUTO_RELEASE_END/)
+  })
+})

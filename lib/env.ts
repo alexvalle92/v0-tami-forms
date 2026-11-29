@@ -27,6 +27,8 @@ const metaText = z.preprocess(blankAsMissing, z.string().optional())
 /** Id de conta do Google Ads como aparece no painel (123-456-7890) ou só com dígitos; guarda só os dígitos. */
 export const googleAdsAccountDigits = (value: string | undefined) => value?.replace(/[\s-]/g, "")
 
+const HOUR_MINUTE_RE = /^([01]\d|2[0-3]):[0-5]\d$/
+
 const envSchema = z.object({
   DATABASE_URL: required,
   ASAAS_ENV: z.enum(["sandbox", "production"]),
@@ -78,8 +80,17 @@ const envSchema = z.object({
   PAYMENT_DISCOUNT_ENABLED: offByDefaultFlag,
   PAYMENT_DISCOUNT_AMOUNT: z.preprocess(blankAsMissing, z.string().default("29.90")),
   PAYMENT_DISCOUNT_DUE_DAYS: z.preprocess(blankAsMissing, z.string().default("5")),
+  // Liberação automática do plano: minutos contados só dentro do horário comercial (São Paulo). 0 desliga.
+  PLAN_AUTO_RELEASE_MINUTES: z.preprocess(blankAsMissing, z.string().default("90")),
+  PLAN_AUTO_RELEASE_START: z.preprocess(blankAsMissing, z.string().regex(HOUR_MINUTE_RE).default("08:00")),
+  PLAN_AUTO_RELEASE_END: z.preprocess(blankAsMissing, z.string().regex(HOUR_MINUTE_RE).default("19:00")),
 }).superRefine((env, ctx) => {
   const issue = (name: string, message: string) => ctx.addIssue({ code: z.ZodIssueCode.custom, path: [name], message })
+  // Ao contrário do desconto, a liberação automática vale sempre: valor inválido derruba o boot.
+  if (!/^\d+$/.test(env.PLAN_AUTO_RELEASE_MINUTES)) issue("PLAN_AUTO_RELEASE_MINUTES", "inteiro de 0 em diante (0 desliga)")
+  if (env.PLAN_AUTO_RELEASE_END <= env.PLAN_AUTO_RELEASE_START) {
+    issue("PLAN_AUTO_RELEASE_END", "o fim do horário comercial precisa ser depois do início")
+  }
   if (env.PAYMENT_DISCOUNT_ENABLED) {
     const amount = env.PAYMENT_DISCOUNT_AMOUNT
     if (!/^\d+(\.\d{1,2})?$/.test(amount) || Number(amount) <= 0) {
@@ -118,7 +129,12 @@ const envSchema = z.object({
 }).transform((env) => {
   // Com a chave desligada o prazo pode ser lixo; nesse caso volta ao padrão em vez de virar NaN.
   const dueDays = Number(env.PAYMENT_DISCOUNT_DUE_DAYS)
-  return { ...env, PAYMENT_DISCOUNT_DUE_DAYS: Number.isInteger(dueDays) && dueDays > 0 ? dueDays : 5 }
+  return {
+    ...env,
+    PAYMENT_DISCOUNT_DUE_DAYS: Number.isInteger(dueDays) && dueDays > 0 ? dueDays : 5,
+    // O superRefine já garantiu que são só dígitos.
+    PLAN_AUTO_RELEASE_MINUTES: Number(env.PLAN_AUTO_RELEASE_MINUTES),
+  }
 })
 
 export type Env = z.infer<typeof envSchema>
