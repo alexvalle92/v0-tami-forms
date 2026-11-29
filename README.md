@@ -199,11 +199,10 @@ O `Purchase` sai do servidor porque o pagamento acontece no domínio do Asaas e 
 **Ativação:**
 
 1. No Gerenciador de Eventos da Meta, anote o id do Pixel, gere o token de acesso da API de Conversões e confira a versão vigente da Graph API.
-2. No GTM (`GTM-PPXNWRMB`), confira que **não existe tag da Meta**; se existir, pause antes de publicar, ou os eventos contam em dobro.
-3. No Easypanel, defina `META_TRACKING_ENABLED=true`, `META_PIXEL_ID`, `META_CAPI_TOKEN`, `META_API_VERSION` e `META_TEST_EVENT_CODE` (o código da aba "Testar eventos"). Reinicie: o boot aplica a migration `0006`, que cria as duas tabelas.
-4. Abra o quiz no celular por um link com `?fbclid=teste` e passe até o botão final. Em "Testar eventos", confira `PageView`, `ViewContent`, `Lead` e `InitiateCheckout`, cada um recebido pelo navegador e pelo servidor e marcado como desduplicado.
-5. Pague uma cobrança no sandbox do Asaas e confira o `Purchase` com o valor da cobrança, vindo do servidor, sem abrir `/confirmationPayment`.
-6. Remova `META_TEST_EVENT_CODE`, reinicie e configure a campanha para otimizar por `Purchase` (ou por `InitiateCheckout` enquanto o volume de compras for baixo demais para sair da fase de aprendizado).
+2. No Easypanel, defina `META_TRACKING_ENABLED=true`, `META_PIXEL_ID`, `META_CAPI_TOKEN`, `META_API_VERSION` e `META_TEST_EVENT_CODE` (o código da aba "Testar eventos"). Reinicie: o boot aplica a migration `0006`, que cria as duas tabelas.
+3. Abra o quiz no celular por um link com `?fbclid=teste` e passe até o botão final. Em "Testar eventos", confira `PageView`, `ViewContent`, `Lead` e `InitiateCheckout`, cada um recebido pelo navegador e pelo servidor e marcado como desduplicado.
+4. Pague uma cobrança no sandbox do Asaas e confira o `Purchase` com o valor da cobrança, vindo do servidor, sem abrir `/confirmationPayment`.
+5. Remova `META_TEST_EVENT_CODE`, reinicie e configure a campanha para otimizar por `Purchase` (ou por `InitiateCheckout` enquanto o volume de compras for baixo demais para sair da fase de aprendizado).
 
 **Acompanhar o `Purchase`:**
 
@@ -243,7 +242,7 @@ O quiz avisa o Google Ads de quem chegou por um anúncio e comprou, para a campa
 3. **Conta de serviço** (Google Cloud): crie um projeto (ou use um existente), ative a **Data Manager API**, crie uma conta de serviço e gere uma chave JSON. Converta para base64 (`base64 -w0 chave.json` no Linux, `[Convert]::ToBase64String([IO.File]::ReadAllBytes("chave.json"))` no PowerShell) e guarde só no Easypanel. Se a organização do Google Cloud bloquear a criação de chaves, a política `iam.disableServiceAccountKeyCreation` precisa de uma exceção para esse projeto.
 4. **Acesso à conta:** no Google Ads, em `Administrador > Acesso e segurança`, adicione o e-mail da conta de serviço (`...@...iam.gserviceaccount.com`) com acesso **Padrão**. Se a conta for gerida por uma MCC e o acesso for dado lá, preencha `GOOGLE_ADS_LOGIN_CUSTOMER_ID` com o id da MCC.
 5. **Conversões otimizadas (opcional):** em `Metas > Configurações > Conversões otimizadas para leads`, aceite os termos de dados do cliente. Só depois disso ligue `GOOGLE_ADS_ENHANCED_CONVERSIONS=true`.
-6. **GTM** (`GTM-PPXNWRMB`): confira que **não existe tag de conversão do Google Ads** para lead, checkout ou compra; se existir, pause antes de publicar, ou as conversões contam em dobro. Confira também que nenhuma conversão importada do GA4 mede a mesma coisa. A tag de "Vinculador de conversões" pode ficar.
+6. **Ações principais:** em `Metas > Conversões > Resumo`, confira que só a Compra é **principal**. Ações criadas automaticamente pelo Google ou importadas do GA4 ficam secundárias (ou são removidas), senão a campanha otimiza por elas. O site não usa GTM: a tag do Google Ads e o Pixel da Meta são carregados direto pelo código, e nenhuma tag deles deve ser posta em um GTM.
 7. **Easypanel:** defina `GOOGLE_ADS_TRACKING_ENABLED=true`, `GOOGLE_ADS_TAG_ID`, os rótulos, `GOOGLE_ADS_UPLOAD_ENABLED=true`, `GOOGLE_ADS_CUSTOMER_ID`, `GOOGLE_ADS_PURCHASE_CONVERSION_ACTION_ID`, `GOOGLE_ADS_SERVICE_ACCOUNT_JSON` e, para o primeiro teste, `GOOGLE_ADS_VALIDATE_ONLY=true`. Reinicie: o boot aplica a migration `0008`, que cria as duas tabelas.
 8. **Navegador:** abra o quiz por um link com `?gclid=teste123` e passe até o botão final. Com a extensão Tag Assistant (ou a aba Rede do navegador), confira a tag `AW-...` e as conversões de Lead e de checkout. No banco, confira a linha em `google_ads_attributions` com `gclid = 'teste123'`.
 9. **Servidor:** pague uma cobrança no sandbox do Asaas. Com `GOOGLE_ADS_VALIDATE_ONLY=true`, a linha de `google_ads_conversions` termina `failed` com a mensagem "validateOnly: aceito na validação". Isso confirma credencial, acesso e formato. Uma mensagem de erro do Google ali aponta o que falta (403: API desligada no projeto ou conta de serviço sem acesso; 400: id da conta ou da ação errado).

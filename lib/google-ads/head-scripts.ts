@@ -47,7 +47,6 @@ export function googleAdsHeadScripts(env: Record<string, string | undefined>): G
     tagId,
     src: `https://www.googletagmanager.com/gtag/js?id=${tagId}`,
     config: `window.__TF_GADS__=${JSON.stringify(config).replace(/</g, "\\u003c")};`,
-    // O GTM da página usa o mesmo `dataLayer`; o Google suporta os dois juntos.
     gtag:
       "window.dataLayer=window.dataLayer||[];function gtag(){dataLayer.push(arguments);}window.gtag=gtag;" +
       `gtag('js',new Date());gtag('config','${tagId}');`,
