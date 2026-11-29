@@ -3,7 +3,7 @@ import { and, asc, desc, eq, gt, gte, inArray, isNull, lt, lte, ne, notExists, o
 import { alias } from "drizzle-orm/mysql-core"
 import type { Db } from "@/lib/db/client"
 import { daysLeft, expiryStage, renewalState, WARN_DAYS, type RenewalCharge } from "@/lib/renewal/rules"
-import { addDaysISO } from "@/lib/time"
+import { addDaysISO, daysBetweenISO, todayInSaoPaulo } from "@/lib/time"
 import {
   appLogs,
   asaasWebhookEvents,
@@ -24,6 +24,7 @@ import type {
   AnalyticsRepo,
   AppLogRepo,
   AppLogRow,
+  AwaitingReleasePlan,
   Channel,
   FunnelEventRow,
   FunnelSessionView,
@@ -44,6 +45,7 @@ import type {
   PlanData,
   PlanGenerationRepo,
   PlanGenerationView,
+  ReleaseOutcome,
   Repos,
   SubmissionRef,
   SubmissionRepo,
@@ -1025,11 +1027,12 @@ export function createMysqlRepos(db: Db): Repos {
     },
   }
 
-  // Ordem dos locks em `complete`: paciente (FOR UPDATE) -> geração (FOR UPDATE) -> outros
-  // planos ativos do paciente -> linhas novas (meal_plans, notifications), cujas FKs pedem lock S
-  // na cobrança e no envio da própria geração.
-  // - Começar pelo paciente serializa as conclusões do mesmo paciente: um só plano `active` e
-  //   uma só credencial, mesmo com duas gerações concluídas ao mesmo tempo.
+  // Ordem dos locks em `complete`: paciente (FOR UPDATE) -> geração (FOR UPDATE) -> linhas novas
+  // (meal_plans, notifications), cujas FKs pedem lock S na cobrança e no envio da própria geração.
+  // O plano nasce `awaiting_release`: os planos ativos do paciente só mudam em `release`, que usa
+  // a mesma ordem (paciente -> plano).
+  // - Começar pelo paciente serializa as conclusões do mesmo paciente: uma só credencial, mesmo
+  //   com duas gerações concluídas ao mesmo tempo.
   // - `submissions.create` usa a mesma ordem (paciente X -> cobrança), sem ciclo.
   // - `applyPaymentEvent` usa a oposta (cobrança X -> paciente S, pela FK de
   //   plan_generations.patient_id), mas só pede o paciente ao criar a geração de uma cobrança
@@ -1073,7 +1076,7 @@ export function createMysqlRepos(db: Db): Repos {
         throw new Error("plan_generations: geração não está pending")
       }
 
-      // 3. Plano novo, ativo. UNIQUE (payment_id): um plano por cobrança.
+      // 3. Plano novo, aguardando liberação. UNIQUE (payment_id): um plano por cobrança.
       const mealPlanId = randomUUID()
       await tx.insert(mealPlans).values({
         id: mealPlanId,
@@ -1083,25 +1086,13 @@ export function createMysqlRepos(db: Db): Repos {
         title: d.title,
         startDate: d.startDate,
         endDate: d.endDate,
-        status: "active",
+        status: "awaiting_release",
         planData: d.planData,
         createdAt: now,
         updatedAt: now,
       })
 
-      // 4. Os outros planos ativos do paciente, inclusive os criados à mão no PlanA, terminam.
-      await tx
-        .update(mealPlans)
-        .set({ status: "completed", updatedAt: now })
-        .where(
-          and(
-            eq(mealPlans.patientId, patient.id),
-            eq(mealPlans.status, "active"),
-            ne(mealPlans.id, mealPlanId),
-          ),
-        )
-
-      // 5. Credencial: a condição no próprio UPDATE garante que só a primeira é gravada.
+      // 4. Credencial: a condição no próprio UPDATE garante que só a primeira é gravada.
       if (d.passwordHash !== null) {
         await tx
           .update(patients)
@@ -1114,7 +1105,7 @@ export function createMysqlRepos(db: Db): Repos {
           .where(and(eq(patients.id, patient.id), isNull(patients.passwordHash)))
       }
 
-      // 6. Notificações `plan_ready` do envio. UNIQUE (quiz_response_id, channel, kind):
+      // 5. Notificações `plan_ready` do envio. UNIQUE (quiz_response_id, channel, kind):
       // linhas já existentes são ignoradas.
       const targets = addressed(d.channels, patient)
       if (targets.length > 0) {
@@ -1140,7 +1131,7 @@ export function createMysqlRepos(db: Db): Repos {
           )
       }
 
-      // 7. Geração concluída; o lock é solto.
+      // 6. Geração concluída; o lock é solto.
       await tx
         .update(planGenerations)
         .set({
@@ -1155,6 +1146,95 @@ export function createMysqlRepos(db: Db): Repos {
         .where(eq(planGenerations.id, id))
 
       return { mealPlanId }
+    })
+  }
+
+  // Ordem dos locks em `release`, a mesma de `completeOnce`: paciente (FOR UPDATE) -> plano
+  // (FOR UPDATE) -> outros planos ativos do paciente -> notificações (FKs: lock S em quiz_responses
+  // e payments, que a liberação não altera).
+  // - O lock do paciente serializa as liberações do mesmo paciente (um só plano `active`) e a
+  //   liberação contra a conclusão de uma geração dele.
+  // - Botão e job liberando o mesmo plano: o segundo espera o lock do plano, relê o status e sai com
+  //   `not_awaiting`, sem enfileirar outra `plan_released`.
+  async function releaseOnce(id: string, d: { now: Date; channels: Channel[] }): Promise<ReleaseOutcome> {
+    return db.transaction(async (tx) => {
+      // 1. Paciente do plano (patient_id nunca muda: a leitura sem lock basta para achá-lo).
+      const [target] = await tx
+        .select({ patientId: mealPlans.patientId })
+        .from(mealPlans)
+        .where(eq(mealPlans.id, id))
+        .limit(1)
+      if (!target) return { status: "not_found" }
+
+      // 2. Trava o paciente.
+      const [patient] = await tx
+        .select({ id: patients.id, email: patients.email, phone: patients.phone })
+        .from(patients)
+        .where(eq(patients.id, target.patientId))
+        .for("update")
+
+      // 3. Trava e relê o plano: só uma liberação o tira de `awaiting_release`.
+      const [plan] = await tx
+        .select({
+          status: mealPlans.status,
+          startDate: mealPlans.startDate,
+          endDate: mealPlans.endDate,
+          paymentId: mealPlans.paymentId,
+          quizResponseId: mealPlans.quizResponseId,
+        })
+        .from(mealPlans)
+        .where(eq(mealPlans.id, id))
+        .for("update")
+      if (!plan) return { status: "not_found" }
+      if (plan.status !== "awaiting_release") return { status: "not_awaiting" }
+
+      // 4. Datas: começa hoje (São Paulo) e dura o mesmo que o plano original; sem fim continua sem fim.
+      const startDate = todayInSaoPaulo(d.now)
+      const endDate =
+        plan.endDate === null ? null : addDaysISO(startDate, daysBetweenISO(plan.startDate, plan.endDate))
+
+      // 5. Os outros planos ativos do paciente, inclusive os criados à mão no PlanA, terminam.
+      await tx
+        .update(mealPlans)
+        .set({ status: "completed", updatedAt: d.now })
+        .where(
+          and(eq(mealPlans.patientId, patient.id), eq(mealPlans.status, "active"), ne(mealPlans.id, id)),
+        )
+
+      // 6. O plano fica ativo, com as datas novas.
+      await tx
+        .update(mealPlans)
+        .set({ status: "active", startDate, endDate, updatedAt: d.now })
+        .where(eq(mealPlans.id, id))
+
+      // 7. Notificações `plan_released`. UNIQUE (quiz_response_id, channel, kind): linhas já
+      // existentes são ignoradas. Sem envio do quiz (não deveria acontecer num plano `awaiting_release`
+      // da IA), não há como enfileirar: a chave única não cobre linhas sem `quiz_response_id`.
+      const targets = plan.quizResponseId === null ? [] : addressed(d.channels, patient)
+      if (targets.length > 0) {
+        await tx
+          .insert(notifications)
+          .ignore()
+          .values(
+            targets.map(({ channel, recipient }) => ({
+              id: randomUUID(),
+              patientId: patient.id,
+              quizResponseId: plan.quizResponseId,
+              paymentId: plan.paymentId,
+              channel,
+              kind: "plan_released" satisfies NotificationKind,
+              recipient,
+              status: "pending" as const,
+              partsSent: 0,
+              attempts: 0,
+              nextAttemptAt: d.now,
+              createdAt: d.now,
+              updatedAt: d.now,
+            })),
+          )
+      }
+
+      return { status: "released", quizResponseId: plan.quizResponseId }
     })
   }
 
@@ -1284,6 +1364,28 @@ export function createMysqlRepos(db: Db): Repos {
         .where(eq(mealPlans.patientId, patientId))
         .orderBy(asc(mealPlans.createdAt), asc(mealPlans.id))
       return rows.map((r): MealPlanView => ({ ...r, planData: r.planData as PlanData }))
+    },
+
+    async listAwaitingRelease(limit) {
+      // O inner join deixa de fora, por construção, o plano sem envio do quiz ou sem cobrança (o criado à mão no PlanA).
+      const rows = await db
+        .select({
+          id: mealPlans.id,
+          quizSubmittedAt: quizResponses.createdAt,
+          paidAt: payments.paidAt,
+        })
+        .from(mealPlans)
+        .innerJoin(quizResponses, eq(quizResponses.id, mealPlans.quizResponseId))
+        .innerJoin(payments, eq(payments.id, mealPlans.paymentId))
+        .where(eq(mealPlans.status, "awaiting_release"))
+        .orderBy(asc(mealPlans.createdAt), asc(mealPlans.id))
+        .limit(limit)
+      return rows.map((r): AwaitingReleasePlan => ({ ...r }))
+    },
+
+    async release(id, d) {
+      // Em deadlock a transação já fez rollback: repetir é seguro.
+      return withTxRetry(() => releaseOnce(id, d))
     },
   }
 

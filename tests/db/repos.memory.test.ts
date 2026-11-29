@@ -70,3 +70,42 @@ describe("fake em memória: plano criado pelo admin (seed.mealPlan)", () => {
     expect(rows.some((n) => n.mealPlanId === noEnd || n.mealPlanId === completed)).toBe(false)
   })
 })
+
+describe("fake em memória: liberação do plano (planos que o contrato não cria)", () => {
+  async function patientOf(repos: ReturnType<typeof createMemoryRepos>) {
+    const ref = await repos.submissions.create({
+      submissionId: "sub-1",
+      patient: { name: "Ana Souza", cpf: "52998224725", email: "ana@example.com", phone: "11987654321" },
+      answers: {},
+      amount: "39.90",
+      todaySP: "2026-10-12",
+    })
+    if (ref === "duplicate") throw new Error("duplicate inesperado")
+    return [...repos.state.patients.values()][0].id
+  }
+
+  it("listAwaitingRelease não devolve plano criado à mão no PlanA, mesmo awaiting_release", async () => {
+    const repos = createMemoryRepos()
+    const patientId = await patientOf(repos)
+    repos.seed.mealPlan({ patientId, endDate: "2026-11-10", status: "awaiting_release" })
+
+    expect(await repos.mealPlans.listAwaitingRelease(100)).toEqual([])
+  })
+
+  it("plano sem data de fim e sem envio do quiz: release mantém end_date nulo e não enfileira mensagem", async () => {
+    const repos = createMemoryRepos()
+    const patientId = await patientOf(repos)
+    const active = repos.seed.mealPlan({ patientId, endDate: "2026-12-01" })
+    const id = repos.seed.mealPlan({ patientId, endDate: null, status: "awaiting_release" })
+
+    const outcome = await repos.mealPlans.release(id, {
+      now: new Date("2026-11-30T12:00:00Z"),
+      channels: ["email", "whatsapp"],
+    })
+
+    expect(outcome).toEqual({ status: "released", quizResponseId: null })
+    expect(repos.state.mealPlans.get(id)).toMatchObject({ status: "active", startDate: "2026-11-30", endDate: null })
+    expect(repos.state.mealPlans.get(active)?.status).toBe("completed")
+    expect([...repos.state.notifications.values()]).toEqual([])
+  })
+})

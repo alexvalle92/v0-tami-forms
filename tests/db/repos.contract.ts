@@ -190,10 +190,18 @@ async function expiringOf(repos: Repos, mealPlanId: string): Promise<Notificatio
   return views.filter((n): n is NotificationView => n !== null && n.mealPlan?.id === mealPlanId)
 }
 
-/** Plano ativo concluído por `complete`, com o `endDate` pedido (paciente novo, salvo `over`). */
+/** Hora da liberação que mantém as datas de `done()`: 2026-10-11 em São Paulo é o `startDate` dele. */
+const RELEASE_AT = new Date("2026-10-11T12:00:00Z")
+
+/**
+ * Plano ativo com o `endDate` pedido (paciente novo, salvo `over`): concluído por `complete` e liberado
+ * em `RELEASE_AT`, que preserva as datas. Sem canais: a liberação não enfileira `plan_released`.
+ */
 async function planEnding(repos: Repos, endDate: string, over: SubOverrides = {}) {
   const g = await paidGeneration(repos, over)
   const { mealPlanId } = await repos.planGenerations.complete(g.generationId, done({ endDate }))
+  const released = await repos.mealPlans.release(mealPlanId, { now: RELEASE_AT, channels: [] })
+  if (released.status !== "released") throw new Error(`esperava released, veio ${released.status}`)
   return { ...g, mealPlanId }
 }
 
@@ -932,7 +940,7 @@ export function defineRepoContract(name: string, setup: () => Promise<Repos>): v
       await expect(planGenerations.unlock(UNKNOWN_ID)).resolves.toBeUndefined()
     })
 
-    it("28. complete: plano active, geração done, credencial e notificações plan_ready", async () => {
+    it("28. complete: plano awaiting_release, geração done, credencial e notificações plan_ready", async () => {
       const repos = await setup()
       const g = await paidGeneration(repos)
       expect(await repos.planGenerations.tryLock(g.generationId, 60_000)).toBe(true)
@@ -947,7 +955,7 @@ export function defineRepoContract(name: string, setup: () => Promise<Repos>): v
           title: "Plano Alimentar 10/2026",
           startDate: "2026-10-11",
           endDate: "2026-11-10",
-          status: "active",
+          status: "awaiting_release",
           planData: PLAN,
         },
       ])
@@ -983,11 +991,12 @@ export function defineRepoContract(name: string, setup: () => Promise<Repos>): v
       }
     })
 
-    it("29. segunda compra: plano anterior completed, novo active, credencial intacta", async () => {
+    it("29. segunda compra: plano anterior continua active, novo nasce awaiting_release, credencial intacta", async () => {
       const repos = await setup()
       const cpf = randomCpf()
       const first = await paidGeneration(repos, { patient: { cpf } })
       const { mealPlanId: plan1 } = await repos.planGenerations.complete(first.generationId, done())
+      expect((await repos.mealPlans.release(plan1, { now: RELEASE_AT, channels: [] })).status).toBe("released")
       await sleep(5) // created_at em milissegundos: garante a ordem também no MySQL
 
       const second = await paidGeneration(repos, { patient: { cpf } })
@@ -1001,8 +1010,8 @@ export function defineRepoContract(name: string, setup: () => Promise<Repos>): v
 
       const plans = await repos.mealPlans.listByPatient(first.patientId)
       expect(plans.map((p) => [p.id, p.status, p.paymentId])).toEqual([
-        [plan1, "completed", first.ref.paymentId],
-        [plan2, "active", second.ref.paymentId],
+        [plan1, "active", first.ref.paymentId],
+        [plan2, "awaiting_release", second.ref.paymentId],
       ])
       expect(plans[1]).toMatchObject({ title: "Plano Alimentar 11/2026", startDate: "2026-11-11" })
       const ids = await repos.notifications.listPendingIdsForQuizResponse(second.ref.quizResponseId)
@@ -1040,7 +1049,7 @@ export function defineRepoContract(name: string, setup: () => Promise<Repos>): v
         repos.planGenerations.complete(a.generationId, done({ passwordHash: HASH_2 })),
       ).rejects.toThrow()
       expect((await repos.mealPlans.listByPatient(a.patientId)).map((p) => [p.id, p.status])).toEqual([
-        [mealPlanId, "active"],
+        [mealPlanId, "awaiting_release"],
       ])
       expect(await repos.notifications.listPendingIdsForQuizResponse(a.ref.quizResponseId)).toHaveLength(2)
       expect((await repos.planGenerations.get(a.generationId))!.status).toBe("done")
@@ -1074,7 +1083,7 @@ export function defineRepoContract(name: string, setup: () => Promise<Repos>): v
       expect((await repos.planGenerations.get(a.generationId))!).toMatchObject({ status: "done", attempts: 0 })
     })
 
-    it("32. duas gerações do mesmo paciente concluídas ao mesmo tempo: um plano active e uma credencial", async () => {
+    it("32. duas gerações do mesmo paciente concluídas ao mesmo tempo: dois planos aguardando e uma credencial", async () => {
       const repos = await setup()
       const cpf = randomCpf()
       const a = await paidGeneration(repos, { patient: { cpf } })
@@ -1089,8 +1098,7 @@ export function defineRepoContract(name: string, setup: () => Promise<Repos>): v
 
       const plans = await repos.mealPlans.listByPatient(a.patientId)
       expect(plans.map((p) => p.id).sort()).toEqual(results.map((r) => r.mealPlanId).sort())
-      expect(plans.filter((p) => p.status === "active")).toHaveLength(1)
-      expect(plans.filter((p) => p.status === "completed")).toHaveLength(1)
+      expect(plans.map((p) => p.status)).toEqual(["awaiting_release", "awaiting_release"])
 
       const ids = [
         ...(await repos.notifications.listPendingIdsForQuizResponse(a.ref.quizResponseId)),
@@ -2516,6 +2524,245 @@ export function defineRepoContract(name: string, setup: () => Promise<Repos>): v
         await repos.payments.markDiscountSkipped(b.ref.paymentId, new Date())
         expect(await repos.payments.tryLock(b.ref.paymentId, 60_000)).toBe(true)
         expect((await repos.payments.get(b.ref.paymentId))!.discountStatus).toBe("skipped")
+      })
+    })
+
+    // Liberação do plano alimentar (spec §5.2): o plano da IA nasce awaiting_release e só `release` o torna active.
+    describe("48. liberação do plano", () => {
+      const NOV_30 = new Date("2026-11-30T12:00:00Z")
+      const plansOf = async (repos: Repos, patientId: string) =>
+        (await repos.mealPlans.listByPatient(patientId)).map((p) => [p.id, p.status])
+      const kindsPending = async (repos: Repos, quizResponseId: string) => {
+        const ids = await repos.notifications.listPendingIdsForQuizResponse(quizResponseId)
+        const views = await Promise.all(ids.map((id) => repos.notifications.get(id)))
+        return views.map((n) => `${n!.kind}:${n!.channel}`).sort()
+      }
+
+      it("listAwaitingRelease devolve o plano recém-concluído, com o envio do quiz e o pagamento", async () => {
+        const repos = await setup()
+        const g = await paidGeneration(repos)
+        const { mealPlanId } = await repos.planGenerations.complete(g.generationId, done())
+
+        const list = await repos.mealPlans.listAwaitingRelease(BIG)
+
+        const mine = list.filter((p) => p.id === mealPlanId)
+        expect(mine).toHaveLength(1)
+        expect(mine[0].quizSubmittedAt).toBeInstanceOf(Date)
+        expect(mine[0].quizSubmittedAt.getTime()).toBeLessThanOrEqual(Date.now())
+        expect(mine[0].paidAt).toBeInstanceOf(Date)
+        expect(Object.keys(mine[0]).sort()).toEqual(["id", "paidAt", "quizSubmittedAt"])
+      })
+
+      it("listAwaitingRelease não devolve plano já liberado; vai do mais antigo ao mais novo e respeita o limite", async () => {
+        const repos = await setup()
+        const a = await paidGeneration(repos)
+        const { mealPlanId: planA } = await repos.planGenerations.complete(a.generationId, done())
+        await sleep(5) // created_at em milissegundos: garante a ordem também no MySQL
+        const b = await paidGeneration(repos)
+        const { mealPlanId: planB } = await repos.planGenerations.complete(b.generationId, done())
+        await sleep(5)
+        const c = await paidGeneration(repos)
+        const { mealPlanId: planC } = await repos.planGenerations.complete(c.generationId, done())
+
+        const before = (await repos.mealPlans.listAwaitingRelease(BIG)).map((p) => p.id)
+        expect(before).toEqual(expect.arrayContaining([planA, planB, planC]))
+        expect(before.indexOf(planA)).toBeLessThan(before.indexOf(planB))
+        expect(before.indexOf(planB)).toBeLessThan(before.indexOf(planC))
+        expect(await repos.mealPlans.listAwaitingRelease(1)).toHaveLength(1)
+        expect(await repos.mealPlans.listAwaitingRelease(2)).toHaveLength(2)
+
+        await repos.mealPlans.release(planB, { now: NOV_30, channels: [] })
+        const after = (await repos.mealPlans.listAwaitingRelease(BIG)).map((p) => p.id)
+        expect(after).not.toContain(planB)
+        expect(after).toEqual(expect.arrayContaining([planA, planC]))
+      })
+
+      it("release: plano active com datas de hoje, anterior completed e uma plan_released por canal", async () => {
+        const repos = await setup()
+        const cpf = randomCpf()
+        const previous = await planEnding(repos, "2026-11-10", { patient: { cpf } })
+        await sleep(5)
+        const g = await paidGeneration(repos, { patient: { cpf } })
+        const { mealPlanId } = await repos.planGenerations.complete(g.generationId, done())
+        expect(await plansOf(repos, g.patientId)).toEqual([
+          [previous.mealPlanId, "active"],
+          [mealPlanId, "awaiting_release"],
+        ])
+
+        const outcome = await repos.mealPlans.release(mealPlanId, { now: NOV_30, channels: ["email", "whatsapp"] })
+
+        expect(outcome).toEqual({ status: "released", quizResponseId: g.ref.quizResponseId })
+        const plans = await repos.mealPlans.listByPatient(g.patientId)
+        expect(plans.map((p) => [p.id, p.status])).toEqual([
+          [previous.mealPlanId, "completed"],
+          [mealPlanId, "active"],
+        ])
+        expect(plans[1]).toMatchObject({ startDate: "2026-11-30", endDate: "2026-12-30", paymentId: g.ref.paymentId })
+
+        const ids = await repos.notifications.listPendingIdsForQuizResponse(g.ref.quizResponseId)
+        const views = await Promise.all(ids.map((id) => repos.notifications.get(id)))
+        const released = views.filter((n) => n!.kind === "plan_released")
+        expect(released).toHaveLength(2)
+        for (const n of released) {
+          expect(n).toMatchObject({
+            quizResponseId: g.ref.quizResponseId,
+            paymentId: g.ref.paymentId,
+            status: "pending",
+            attempts: 0,
+            partsSent: 0,
+            patientId: g.patientId,
+            patientName: g.sub.patient.name,
+          })
+          expect(n!.recipient).toBe(
+            n!.channel === "email" ? g.sub.patient.email : `55${g.sub.patient.phone}`,
+          )
+        }
+        expect(released.map((n) => n!.channel).sort()).toEqual(["email", "whatsapp"])
+        expect(views.filter((n) => n!.kind === "plan_ready")).toHaveLength(2)
+        for (const n of released) {
+          // `now` do release é fixo (30/11); a fila só enxerga a mensagem depois dele.
+          expect(await repos.notifications.listDue(new Date("2026-12-01T00:00:00Z"), BIG)).toContain(n!.id)
+        }
+        expect(await repos.mealPlans.listAwaitingRelease(BIG)).not.toContainEqual(
+          expect.objectContaining({ id: mealPlanId }),
+        )
+      })
+
+      it("segunda liberação do mesmo plano: not_awaiting, sem outra plan_released", async () => {
+        const repos = await setup()
+        const g = await paidGeneration(repos)
+        const { mealPlanId } = await repos.planGenerations.complete(g.generationId, done())
+        await repos.mealPlans.release(mealPlanId, { now: NOV_30, channels: BOTH })
+
+        const again = await repos.mealPlans.release(mealPlanId, { now: new Date("2026-12-05T12:00:00Z"), channels: BOTH })
+
+        expect(again).toEqual({ status: "not_awaiting" })
+        expect((await kindsPending(repos, g.ref.quizResponseId)).filter((k) => k.startsWith("plan_released"))).toHaveLength(2)
+        // As datas da primeira liberação ficam como estão.
+        expect((await repos.mealPlans.listByPatient(g.patientId))[0]).toMatchObject({
+          status: "active",
+          startDate: "2026-11-30",
+          endDate: "2026-12-30",
+        })
+      })
+
+      it("liberar plano que já é active ou completed: not_awaiting e nada muda", async () => {
+        const repos = await setup()
+        const cpf = randomCpf()
+        const first = await planEnding(repos, "2026-11-10", { patient: { cpf } })
+        await sleep(5)
+        const second = await planEnding(repos, "2026-11-10", { patient: { cpf } })
+        expect(await plansOf(repos, first.patientId)).toEqual([
+          [first.mealPlanId, "completed"],
+          [second.mealPlanId, "active"],
+        ])
+
+        expect(await repos.mealPlans.release(first.mealPlanId, { now: NOV_30, channels: BOTH })).toEqual({
+          status: "not_awaiting",
+        })
+        expect(await repos.mealPlans.release(second.mealPlanId, { now: NOV_30, channels: BOTH })).toEqual({
+          status: "not_awaiting",
+        })
+
+        expect(await plansOf(repos, first.patientId)).toEqual([
+          [first.mealPlanId, "completed"],
+          [second.mealPlanId, "active"],
+        ])
+        // Só as plan_ready da conclusão: nenhuma plan_released.
+        expect(await kindsPending(repos, second.ref.quizResponseId)).toEqual(["plan_ready:email", "plan_ready:whatsapp"])
+      })
+
+      it("release de id desconhecido: not_found", async () => {
+        const repos = await setup()
+        expect(await repos.mealPlans.release(UNKNOWN_ID, { now: NOV_30, channels: BOTH })).toEqual({
+          status: "not_found",
+        })
+      })
+
+      it("a duração original do plano é preservada", async () => {
+        const repos = await setup()
+        const g = await paidGeneration(repos)
+        const { mealPlanId } = await repos.planGenerations.complete(
+          g.generationId,
+          done({ startDate: "2026-10-11", endDate: "2026-10-25" }),
+        )
+
+        await repos.mealPlans.release(mealPlanId, { now: NOV_30, channels: [] })
+
+        expect((await repos.mealPlans.listByPatient(g.patientId))[0]).toMatchObject({
+          status: "active",
+          startDate: "2026-11-30",
+          endDate: "2026-12-14",
+        })
+      })
+
+      it("a data de início é a de São Paulo: 01:00 UTC do dia 1º ainda é dia 30 em São Paulo", async () => {
+        const repos = await setup()
+        const g = await paidGeneration(repos)
+        const { mealPlanId } = await repos.planGenerations.complete(g.generationId, done())
+
+        await repos.mealPlans.release(mealPlanId, { now: new Date("2026-12-01T01:00:00Z"), channels: [] })
+
+        expect((await repos.mealPlans.listByPatient(g.patientId))[0]).toMatchObject({
+          startDate: "2026-11-30",
+          endDate: "2026-12-30",
+        })
+      })
+
+      it("release só cria a plan_released dos canais pedidos", async () => {
+        const repos = await setup()
+        const g = await paidGeneration(repos)
+        const { mealPlanId } = await repos.planGenerations.complete(g.generationId, done({ channels: [] }))
+
+        await repos.mealPlans.release(mealPlanId, { now: NOV_30, channels: ["email"] })
+
+        expect(await kindsPending(repos, g.ref.quizResponseId)).toEqual(["plan_released:email"])
+      })
+
+      it("paciente sem telefone: release não cria a plan_released do WhatsApp", async () => {
+        const repos = await setup()
+        const g = await paidGeneration(repos, { patient: { phone: "" } })
+        const { mealPlanId } = await repos.planGenerations.complete(g.generationId, done({ channels: [] }))
+
+        expect(await repos.mealPlans.release(mealPlanId, { now: NOV_30, channels: BOTH })).toMatchObject({
+          status: "released",
+        })
+
+        expect(await kindsPending(repos, g.ref.quizResponseId)).toEqual(["plan_released:email"])
+      })
+
+      it("duas liberações ao mesmo tempo no mesmo plano: uma libera e a outra recebe not_awaiting", async () => {
+        const repos = await setup()
+        const g = await paidGeneration(repos)
+        const { mealPlanId } = await repos.planGenerations.complete(g.generationId, done())
+
+        const results = await Promise.all([
+          repos.mealPlans.release(mealPlanId, { now: NOV_30, channels: BOTH }),
+          repos.mealPlans.release(mealPlanId, { now: NOV_30, channels: BOTH }),
+        ])
+
+        expect(results.map((r) => r.status).sort()).toEqual(["not_awaiting", "released"])
+        expect((await kindsPending(repos, g.ref.quizResponseId)).filter((k) => k.startsWith("plan_released"))).toHaveLength(2)
+      })
+
+      it("dois planos do mesmo paciente liberados ao mesmo tempo: só um fica active", async () => {
+        const repos = await setup()
+        const cpf = randomCpf()
+        const a = await paidGeneration(repos, { patient: { cpf } })
+        const b = await paidGeneration(repos, { patient: { cpf } })
+        const { mealPlanId: planA } = await repos.planGenerations.complete(a.generationId, done())
+        await sleep(5)
+        const { mealPlanId: planB } = await repos.planGenerations.complete(b.generationId, done())
+
+        const results = await Promise.all([
+          repos.mealPlans.release(planA, { now: NOV_30, channels: BOTH }),
+          repos.mealPlans.release(planB, { now: NOV_30, channels: BOTH }),
+        ])
+
+        expect(results.map((r) => r.status)).toEqual(["released", "released"])
+        const plans = await repos.mealPlans.listByPatient(a.patientId)
+        expect(plans.filter((p) => p.status === "active")).toHaveLength(1)
+        expect(plans.filter((p) => p.status === "completed")).toHaveLength(1)
       })
     })
   })

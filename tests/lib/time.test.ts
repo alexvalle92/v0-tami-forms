@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { addDaysISO, hourInSaoPaulo, saoPauloDayStartUtc, todayInSaoPaulo } from "@/lib/time"
+import { addDaysISO, daysBetweenISO, hourInSaoPaulo, saoPauloDayStartUtc, todayInSaoPaulo } from "@/lib/time"
 
 describe("todayInSaoPaulo", () => {
   it("usa o fuso de São Paulo (UTC-3), não o UTC", () => {
@@ -28,6 +28,15 @@ describe("hourInSaoPaulo", () => {
 describe("addDaysISO", () => {
   it("soma dias atravessando o fim do ano", () => {
     expect(addDaysISO("2026-12-31", 2)).toBe("2027-01-02")
+  })
+})
+
+describe("daysBetweenISO", () => {
+  it("conta os dias entre duas datas, também na virada do ano e de trás para frente", () => {
+    expect(daysBetweenISO("2026-10-11", "2026-11-10")).toBe(30)
+    expect(daysBetweenISO("2026-12-31", "2027-01-02")).toBe(2)
+    expect(daysBetweenISO("2026-10-11", "2026-10-11")).toBe(0)
+    expect(daysBetweenISO("2026-10-12", "2026-10-11")).toBe(-1)
   })
 })
 

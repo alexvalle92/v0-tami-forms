@@ -856,8 +856,10 @@ describe("createDispatchNotification", () => {
       it("plano que deixou de ser ativo: nada sai", async () => {
         const s = await setup()
         const { ids } = await expiring(s)
-        // Plano novo concluído: o anterior vira `completed`.
+        // Plano novo concluído e liberado: o anterior vira `completed`.
         await completePlan(s, null)
+        const [fresh] = await s.repos.mealPlans.listAwaitingRelease(10)
+        await s.repos.mealPlans.release(fresh.id, { now: NOW, channels: [] })
 
         expect(await s.dispatch(ids.email)).toBe("skipped")
 

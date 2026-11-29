@@ -166,7 +166,7 @@ function leaks(s: Setup): string {
 const SECRETS = [ANSWER_MARKER, FOOD_MARKER, OBS_MARKER, TEMP_PASSWORD]
 
 describe("createGeneratePlan", () => {
-  it("sucesso: plano active com título e datas, credencial, notificações e geração done", async () => {
+  it("sucesso: plano awaiting_release com título e datas, credencial, notificações e geração done", async () => {
     const s = await setup()
 
     const result = await s.generatePlan(s.generationId)
@@ -179,7 +179,7 @@ describe("createGeneratePlan", () => {
       title: "Plano Alimentar 10/2026",
       startDate: "2026-10-11",
       endDate: "2026-11-10",
-      status: "active",
+      status: "awaiting_release",
     })
     expect(typeof plan.planData.meals[0].calories).toBe("string")
     expect(plan.planData.calories).toBe(TARGETS.calories)

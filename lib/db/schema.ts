@@ -128,6 +128,8 @@ export const notifications = mysqlTable(
     // Só nos avisos de vencimento (plan_expiring_*): um aviso por plano, canal e estágio.
     mealPlanId: char("meal_plan_id", { length: 36 }).references(() => mealPlans.id),
     channel: mysqlEnum("channel", ["email", "whatsapp"]).notNull(),
+    // payment_link, plan_ready (acesso, na conclusão da geração), plan_released (plano liberado),
+    // password_reset, payment_discount e plan_expiring_d5/d2/d0.
     kind: varchar("kind", { length: 32 }).notNull(),
     recipient: varchar("recipient", { length: 254 }).notNull(),
     status: mysqlEnum("status", ["pending", "sent", "failed"]).notNull(),

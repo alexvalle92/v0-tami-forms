@@ -113,7 +113,7 @@ export interface PaymentRepo {
 
 export type NotificationKind =
   | "payment_link" | "plan_ready" | "password_reset" | "payment_discount"
-  | "plan_expiring_d5" | "plan_expiring_d2" | "plan_expiring_d0"
+  | "plan_expiring_d5" | "plan_expiring_d2" | "plan_expiring_d0" | "plan_released"
 
 export type NotificationView = {
   id: string
@@ -269,6 +269,21 @@ export type MealPlanView = {
   planData: PlanData
 }
 
+/** Plano da IA aguardando liberação, com o que a liberação automática precisa para contar o tempo. */
+export type AwaitingReleasePlan = {
+  id: string
+  /** `quiz_responses.created_at` do envio que originou o plano. */
+  quizSubmittedAt: Date
+  /** `payments.paid_at` da cobrança do plano; nulo se o webhook não gravou a data. */
+  paidAt: Date | null
+}
+
+/** Resultado de `MealPlanRepo.release`: só `released` mudou alguma coisa. */
+export type ReleaseOutcome =
+  | { status: "released"; quizResponseId: string | null }
+  | { status: "not_awaiting" }
+  | { status: "not_found" }
+
 export interface PlanGenerationRepo {
   get(id: string): Promise<PlanGenerationView | null>
   /** Reserva a geração por `ttlMs`. `false` se já reservada (e não expirada) ou inexistente. */
@@ -276,6 +291,8 @@ export interface PlanGenerationRepo {
   unlock(id: string): Promise<void>
   /**
    * Uma transação (§6, passo 8). Lança, sem gravar nada, se a geração não está `pending`.
+   * O plano nasce `awaiting_release` e o plano `active` anterior do paciente continua como está: só
+   * `MealPlanRepo.release` ativa o novo e conclui o anterior.
    * `passwordHash` só é gravado se o paciente ainda não tem credencial.
    */
   complete(
@@ -308,6 +325,14 @@ export interface PlanGenerationRepo {
 export interface MealPlanRepo {
   /** Planos do paciente, do mais antigo ao mais novo. */
   listByPatient(patientId: string): Promise<MealPlanView[]>
+  /** `awaiting_release`, do mais antigo ao mais novo, com a hora do envio do quiz e o `paid_at` da cobrança. */
+  listAwaitingRelease(limit: number): Promise<AwaitingReleasePlan[]>
+  /**
+   * Transação do spec §5.2: o plano `awaiting_release` vira `active` com início hoje (São Paulo) e a
+   * duração original, os outros `active` do paciente viram `completed` e a `plan_released` entra na fila
+   * nos canais pedidos. Só a primeira liberação age; as seguintes devolvem `not_awaiting`.
+   */
+  release(id: string, d: { now: Date; channels: Channel[] }): Promise<ReleaseOutcome>
 }
 
 /** O que o envio do quiz guarda para o `Purchase` do servidor casar com o clique no anúncio (spec Meta §8). */

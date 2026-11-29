@@ -513,6 +513,93 @@ describe.skipIf(!url)("repositórios MySQL", () => {
       expect(await rowsOf(noEnd)).toEqual([])
     })
 
+    describe("liberação do plano: o que a interface pública não cria", () => {
+      /** Geração concluída por `complete`: o plano nasce `awaiting_release`. */
+      const completedPlan = async (repos: ReturnType<typeof createMysqlRepos>) => {
+        const s = newSub({ cpf: "52998224725" })
+        const ref = await repos.submissions.create(s)
+        if (ref === "duplicate") throw new Error("duplicate inesperado")
+        await repos.payments.markSynced(ref.paymentId, {
+          asaasId: `pay_${randomUUID()}`,
+          asaasCustomerId: "cus_1",
+          status: "PENDING",
+          paymentUrl: "https://asaas.example/i/1",
+          invoiceNumber: "123",
+          billingType: "UNDEFINED",
+          dueDate: "2026-10-14",
+        })
+        const result = await repos.webhooks.applyPaymentEvent(
+          {
+            eventId: `evt_${randomUUID()}`,
+            group: "paid",
+            event: "PAYMENT_RECEIVED",
+            status: "RECEIVED",
+            asaasPaymentId: null,
+            externalReference: ref.paymentId,
+            billingType: null,
+            invoiceNumber: null,
+            paymentDate: null,
+          },
+          new Date(),
+        )
+        if (result.outcome !== "processed" || !result.pendingGeneration) throw new Error("esperava uma geração pendente")
+        const { mealPlanId } = await repos.planGenerations.complete(result.pendingGeneration.id, {
+          title: "Plano Alimentar 10/2026",
+          startDate: "2026-10-11",
+          endDate: "2026-11-10",
+          planData: { meals: [], calories: 0, observations: "" },
+          generation: { model: "claude-opus-5-5" },
+          passwordHash: null,
+          channels: ["email"],
+        })
+        return { ref, mealPlanId, patient: s.patient }
+      }
+
+      it("plano sem data de fim: release mantém end_date nulo e start_date = hoje", async () => {
+        const repos = createMysqlRepos(db)
+        const { ref, mealPlanId } = await completedPlan(repos)
+        await db.update(mealPlans).set({ endDate: null }).where(eq(mealPlans.id, mealPlanId))
+
+        const outcome = await repos.mealPlans.release(mealPlanId, {
+          now: new Date("2026-11-30T12:00:00Z"),
+          channels: ["email"],
+        })
+
+        expect(outcome).toEqual({ status: "released", quizResponseId: ref.quizResponseId })
+        const [row] = await db
+          .select({ status: mealPlans.status, startDate: mealPlans.startDate, endDate: mealPlans.endDate })
+          .from(mealPlans)
+          .where(eq(mealPlans.id, mealPlanId))
+        expect(row).toEqual({ status: "active", startDate: "2026-11-30", endDate: null })
+      })
+
+      it("plano criado à mão no PlanA (sem cobrança nem envio do quiz) não entra em listAwaitingRelease", async () => {
+        const repos = createMysqlRepos(db)
+        const { patient, mealPlanId } = await completedPlan(repos)
+        const [{ id: patientId }] = await db
+          .select({ id: patients.id })
+          .from(patients)
+          .where(eq(patients.cpf, patient.cpf))
+        const now = new Date()
+        const handMade = randomUUID()
+        await db.insert(mealPlans).values({
+          id: handMade,
+          patientId,
+          title: "Plano do admin",
+          startDate: "2026-09-12",
+          endDate: "2026-10-12",
+          status: "awaiting_release",
+          planData: { meals: [], calories: 0, observations: "" },
+          createdAt: now,
+          updatedAt: now,
+        })
+
+        const ids = (await repos.mealPlans.listAwaitingRelease(100)).map((p) => p.id)
+
+        expect(ids).toEqual([mealPlanId])
+      })
+    })
+
     describe("password_reset: mensagem sem quiz nem cobrança", () => {
       const insertPasswordReset = async (patientId: string, link: string | null) => {
         const id = randomUUID()

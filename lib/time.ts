@@ -35,3 +35,8 @@ export function addDaysISO(date: string, days: number): string {
   d.setUTCDate(d.getUTCDate() + days)
   return d.toISOString().slice(0, 10)
 }
+
+/** Dias de `from` até `to` (YYYY-MM-DD), negativo se `to` for anterior. */
+export function daysBetweenISO(from: string, to: string): number {
+  return Math.round((Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`)) / 86_400_000)
+}

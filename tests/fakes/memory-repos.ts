@@ -3,6 +3,7 @@ import type {
   AnalyticsRepo,
   AppLogRepo,
   AppLogRow,
+  AwaitingReleasePlan,
   Channel,
   DiscountStatus,
   FunnelEventRow,
@@ -27,12 +28,14 @@ import type {
   PlanData,
   PlanGenerationRepo,
   PlanGenerationView,
+  ReleaseOutcome,
   Repos,
   SubmissionRef,
   SubmissionRepo,
   WebhookRepo,
 } from "@/lib/db/repos/types"
 import { daysLeft, expiryStage, renewalState, type RenewalCharge } from "@/lib/renewal/rules"
+import { addDaysISO, daysBetweenISO, todayInSaoPaulo } from "@/lib/time"
 
 // Fake em memória dos repositórios, com o relógio real. Um Map por tabela.
 // As operações que precisam ser atômicas (create, applyPaymentEvent, complete) não têm `await` no meio:
@@ -84,6 +87,8 @@ type QuizResponseRow = {
   answers: Record<string, unknown>
   firstQuiz: boolean
   paymentId: string | null
+  /** Hora do envio: base da liberação automática do plano. */
+  createdAt: Date
 }
 
 export type NotificationRow = {
@@ -322,6 +327,7 @@ export function createMemoryRepos(): Repos & { state: MemoryState; seed: MemoryS
         answers: structuredClone(s.answers),
         firstQuiz,
         paymentId: payment.id,
+        createdAt: now,
       }
       quizResponses.set(quizResponse.id, quizResponse)
       return { quizResponseId: quizResponse.id, paymentId: payment.id }
@@ -521,7 +527,7 @@ export function createMemoryRepos(): Repos & { state: MemoryState; seed: MemoryS
    * Sem destinatário (WhatsApp de paciente sem telefone), nenhuma linha.
    */
   function enqueueNotification(
-    q: { id: string; paymentId: string },
+    q: { id: string; paymentId: string | null },
     patient: PatientRow,
     channel: Channel,
     kind: NotificationKind,
@@ -939,7 +945,7 @@ export function createMemoryRepos(): Repos & { state: MemoryState; seed: MemoryS
       const now = new Date()
       const patient = patients.get(g.patientId)!
 
-      // 1. Plano novo, ativo.
+      // 1. Plano novo, aguardando liberação.
       const plan: MealPlanRow = {
         id: randomUUID(),
         patientId: g.patientId,
@@ -949,32 +955,25 @@ export function createMemoryRepos(): Repos & { state: MemoryState; seed: MemoryS
         description: null,
         startDate: d.startDate,
         endDate: d.endDate,
-        status: "active",
+        status: "awaiting_release",
         planData: structuredClone(d.planData),
         createdAt: now,
       }
       mealPlans.set(plan.id, plan)
 
-      // 2. Os outros planos ativos do paciente passam a `completed`.
-      for (const m of mealPlans.values()) {
-        if (m.patientId === g.patientId && m.status === "active" && m.id !== plan.id) {
-          m.status = "completed"
-        }
-      }
-
-      // 3. Credencial, só se o paciente ainda não tem.
+      // 2. Credencial, só se o paciente ainda não tem.
       if (d.passwordHash !== null && patient.passwordHash === null) {
         patient.passwordHash = d.passwordHash
         patient.mustChangePassword = true
         patient.passwordSetAt = now
       }
 
-      // 4. Notificações `plan_ready` do envio, uma por canal.
+      // 3. Notificações `plan_ready` do envio, uma por canal.
       for (const channel of d.channels) {
         enqueueNotification({ id: g.quizResponseId, paymentId: g.paymentId }, patient, channel, "plan_ready", now)
       }
 
-      // 5. Geração concluída; lock solto.
+      // 4. Geração concluída; lock solto.
       g.status = "done"
       g.mealPlanId = plan.id
       g.generation = structuredClone(d.generation)
@@ -1047,6 +1046,56 @@ export function createMemoryRepos(): Repos & { state: MemoryState; seed: MemoryS
             planData: structuredClone(m.planData),
           }),
         )
+    },
+
+    // Como o inner join do MySQL: só entra o plano com envio do quiz e cobrança (o da IA), não o criado à mão.
+    async listAwaitingRelease(limit) {
+      const out: AwaitingReleasePlan[] = []
+      const plans = [...mealPlans.values()]
+        .filter((m) => m.status === "awaiting_release")
+        .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+      for (const m of plans) {
+        const quiz = m.quizResponseId === null ? undefined : quizResponses.get(m.quizResponseId)
+        const payment = m.paymentId === null ? undefined : payments.get(m.paymentId)
+        if (!quiz || !payment) continue
+        out.push({ id: m.id, quizSubmittedAt: new Date(quiz.createdAt), paidAt: payment.paidAt && new Date(payment.paidAt) })
+      }
+      return out.slice(0, limit)
+    },
+
+    // Sem `await`: tudo acontece de forma atômica, como a transação do MySQL.
+    async release(id, d): Promise<ReleaseOutcome> {
+      const plan = mealPlans.get(id)
+      if (!plan) return { status: "not_found" }
+      if (plan.status !== "awaiting_release") return { status: "not_awaiting" }
+
+      // Datas: começa hoje (São Paulo) e dura o mesmo que o plano original; sem fim continua sem fim.
+      const startDate = todayInSaoPaulo(d.now)
+      const endDate =
+        plan.endDate === null ? null : addDaysISO(startDate, daysBetweenISO(plan.startDate, plan.endDate))
+
+      // Os outros planos ativos do paciente terminam.
+      for (const m of mealPlans.values()) {
+        if (m.patientId === plan.patientId && m.status === "active" && m.id !== plan.id) m.status = "completed"
+      }
+      plan.status = "active"
+      plan.startDate = startDate
+      plan.endDate = endDate
+
+      // Sem envio do quiz não há como enfileirar (a chave única não cobre `quiz_response_id` nulo).
+      if (plan.quizResponseId !== null) {
+        const patient = patients.get(plan.patientId)!
+        for (const channel of d.channels) {
+          enqueueNotification(
+            { id: plan.quizResponseId, paymentId: plan.paymentId },
+            patient,
+            channel,
+            "plan_released",
+            d.now,
+          )
+        }
+      }
+      return { status: "released", quizResponseId: plan.quizResponseId }
     },
   }
 
