@@ -2628,6 +2628,54 @@ export function defineRepoContract(name: string, setup: () => Promise<Repos>): v
         )
       })
 
+      // Duas cobranças pagas da mesma paciente: dois planos aguardando, A criado antes de B.
+      const twoAwaiting = async (repos: Repos) => {
+        const cpf = randomCpf()
+        const a = await paidGeneration(repos, { patient: { cpf } })
+        const { mealPlanId: planA } = await repos.planGenerations.complete(a.generationId, done())
+        await sleep(5) // created_at em milissegundos: garante a ordem também no MySQL
+        const b = await paidGeneration(repos, { patient: { cpf } })
+        const { mealPlanId: planB } = await repos.planGenerations.complete(b.generationId, done())
+        expect(await plansOf(repos, a.patientId)).toEqual([
+          [planA, "awaiting_release"],
+          [planB, "awaiting_release"],
+        ])
+        return { a, b, planA, planB, patientId: a.patientId }
+      }
+
+      it("liberar o mais novo de dois aguardando conclui o mais antigo, sem plan_released para ele", async () => {
+        const repos = await setup()
+        const { a, planA, planB, patientId } = await twoAwaiting(repos)
+
+        expect((await repos.mealPlans.release(planB, { now: NOV_30, channels: BOTH })).status).toBe("released")
+
+        expect(await plansOf(repos, patientId)).toEqual([
+          [planA, "completed"],
+          [planB, "active"],
+        ])
+        expect(await repos.mealPlans.listAwaitingRelease(BIG)).not.toContainEqual(expect.objectContaining({ id: planA }))
+        expect(await kindsPending(repos, a.ref.quizResponseId)).toEqual(["plan_ready:email", "plan_ready:whatsapp"])
+        // O job chegando depois ao mais antigo não desfaz a liberação do mais novo.
+        expect(await repos.mealPlans.release(planA, { now: NOV_30, channels: BOTH })).toEqual({ status: "not_awaiting" })
+        expect(await plansOf(repos, patientId)).toEqual([
+          [planA, "completed"],
+          [planB, "active"],
+        ])
+      })
+
+      it("liberar o mais antigo de dois aguardando deixa o mais novo aguardando", async () => {
+        const repos = await setup()
+        const { planA, planB, patientId } = await twoAwaiting(repos)
+
+        expect((await repos.mealPlans.release(planA, { now: NOV_30, channels: [] })).status).toBe("released")
+
+        expect(await plansOf(repos, patientId)).toEqual([
+          [planA, "active"],
+          [planB, "awaiting_release"],
+        ])
+        expect(await repos.mealPlans.listAwaitingRelease(BIG)).toContainEqual(expect.objectContaining({ id: planB }))
+      })
+
       it("segunda liberação do mesmo plano: not_awaiting, sem outra plan_released", async () => {
         const repos = await setup()
         const g = await paidGeneration(repos)

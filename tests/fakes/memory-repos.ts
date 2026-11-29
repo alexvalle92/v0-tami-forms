@@ -1029,6 +1029,11 @@ export function createMemoryRepos(): Repos & { state: MemoryState; seed: MemoryS
     },
   }
 
+  // Ordem dos planos como no MySQL: created_at e, no empate, id.
+  const comparePlans = (a: MealPlanRow, b: MealPlanRow) =>
+    a.createdAt.getTime() - b.createdAt.getTime() || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0)
+  const createdBefore = (a: MealPlanRow, b: MealPlanRow) => comparePlans(a, b) < 0
+
   const mealPlansRepo: MealPlanRepo = {
     // Map preserva a ordem de inserção: do mais antigo ao mais novo.
     async listByPatient(patientId) {
@@ -1053,7 +1058,7 @@ export function createMemoryRepos(): Repos & { state: MemoryState; seed: MemoryS
       const out: AwaitingReleasePlan[] = []
       const plans = [...mealPlans.values()]
         .filter((m) => m.status === "awaiting_release")
-        .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime())
+        .sort(comparePlans)
       for (const m of plans) {
         const quiz = m.quizResponseId === null ? undefined : quizResponses.get(m.quizResponseId)
         const payment = m.paymentId === null ? undefined : payments.get(m.paymentId)
@@ -1074,9 +1079,12 @@ export function createMemoryRepos(): Repos & { state: MemoryState; seed: MemoryS
       const endDate =
         plan.endDate === null ? null : addDaysISO(startDate, daysBetweenISO(plan.startDate, plan.endDate))
 
-      // Os outros planos ativos do paciente terminam.
+      // Os outros planos ativos do paciente terminam, e também os aguardando criados antes deste
+      // (ordem de `listAwaitingRelease`): o job liberando depois um plano mais antigo não pode
+      // derrubar o mais novo já liberado. Os aguardando mais novos ficam como estão.
       for (const m of mealPlans.values()) {
-        if (m.patientId === plan.patientId && m.status === "active" && m.id !== plan.id) m.status = "completed"
+        if (m.patientId !== plan.patientId || m.id === plan.id) continue
+        if (m.status === "active" || (m.status === "awaiting_release" && createdBefore(m, plan))) m.status = "completed"
       }
       plan.status = "active"
       plan.startDate = startDate

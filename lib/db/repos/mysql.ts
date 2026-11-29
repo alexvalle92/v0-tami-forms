@@ -1150,7 +1150,7 @@ export function createMysqlRepos(db: Db): Repos {
   }
 
   // Ordem dos locks em `release`, a mesma de `completeOnce`: paciente (FOR UPDATE) -> plano
-  // (FOR UPDATE) -> outros planos ativos do paciente -> notificações (FKs: lock S em quiz_responses
+  // (FOR UPDATE) -> outros planos ativos (e aguardando mais antigos) do paciente -> notificações (FKs: lock S em quiz_responses
   // e payments, que a liberação não altera).
   // - O lock do paciente serializa as liberações do mesmo paciente (um só plano `active`) e a
   //   liberação contra a conclusão de uma geração dele.
@@ -1181,6 +1181,7 @@ export function createMysqlRepos(db: Db): Repos {
           endDate: mealPlans.endDate,
           paymentId: mealPlans.paymentId,
           quizResponseId: mealPlans.quizResponseId,
+          createdAt: mealPlans.createdAt,
         })
         .from(mealPlans)
         .where(eq(mealPlans.id, id))
@@ -1193,12 +1194,28 @@ export function createMysqlRepos(db: Db): Repos {
       const endDate =
         plan.endDate === null ? null : addDaysISO(startDate, daysBetweenISO(plan.startDate, plan.endDate))
 
-      // 5. Os outros planos ativos do paciente, inclusive os criados à mão no PlanA, terminam.
+      // 5. Os outros planos ativos do paciente, inclusive os criados à mão no PlanA, terminam; e também
+      // os aguardando criados antes deste (ordem de `listAwaitingRelease`: created_at, depois id), para
+      // que o job liberando depois um plano mais antigo não derrube o mais novo já liberado. Os
+      // aguardando mais novos ficam como estão. Os concluídos aqui não recebem `plan_released`.
       await tx
         .update(mealPlans)
         .set({ status: "completed", updatedAt: d.now })
         .where(
-          and(eq(mealPlans.patientId, patient.id), eq(mealPlans.status, "active"), ne(mealPlans.id, id)),
+          and(
+            eq(mealPlans.patientId, patient.id),
+            ne(mealPlans.id, id),
+            or(
+              eq(mealPlans.status, "active"),
+              and(
+                eq(mealPlans.status, "awaiting_release"),
+                or(
+                  lt(mealPlans.createdAt, plan.createdAt),
+                  and(eq(mealPlans.createdAt, plan.createdAt), lt(mealPlans.id, id)),
+                ),
+              ),
+            ),
+          ),
         )
 
       // 6. O plano fica ativo, com as datas novas.
