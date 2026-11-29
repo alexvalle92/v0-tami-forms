@@ -19,6 +19,7 @@ import { createExclusiveRunner } from "@/lib/jobs/scheduler"
 import { createLogger, type Logger } from "@/lib/log"
 import { createLogPersister } from "@/lib/log-persist"
 import { createAnthropicGenerator } from "@/lib/meal-plan/anthropic-generator"
+import { formatReleaseHours } from "@/lib/meal-plan/release-time"
 import { createSmtpEmailSender, type EmailSender } from "@/lib/notify/email"
 import { createEvolutionWhatsAppSender, type WhatsAppSender } from "@/lib/notify/whatsapp"
 import { createAlertAdmin, createNoticeAdmin, type NoticeAdmin } from "@/lib/services/alert-admin"
@@ -141,6 +142,7 @@ function buildContainer(): Container {
     sleep,
     access: { tempPassword, verifyPassword },
     appUrl: env.PLANA_APP_URL,
+    releaseHours: formatReleaseHours(env.PLAN_AUTO_RELEASE_START, env.PLAN_AUTO_RELEASE_END),
     // Sem WhatsApp ligado o vídeo não sai, e o e-mail não pode dizer que ele foi enviado.
     paymentVideoUrl: env.NOTIFY_WHATSAPP_ENABLED ? env.PAYMENT_VIDEO_URL : undefined,
   })

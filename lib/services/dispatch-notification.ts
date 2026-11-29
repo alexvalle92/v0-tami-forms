@@ -60,6 +60,8 @@ export function createDispatchNotification(d: {
   }
   /** Endereço do PlanA, o `PLANA_APP_URL`. */
   appUrl: string
+  /** Horário de atendimento em texto (`formatReleaseHours`, ex. "08:00 às 19:00"), citado no prazo de "em até 2 horas". */
+  releaseHours: string
   /**
    * URL pública do vídeo "como funciona" (`PAYMENT_VIDEO_URL`), enviado no WhatsApp do link de pagamento do 1º quiz.
    * Ausente: o WhatsApp sai sem vídeo e o e-mail não fala dele.
@@ -182,9 +184,9 @@ export function createDispatchNotification(d: {
     if (!n.patientPasswordHash) throw new Error("patient without password hash")
     const tempPassword = d.access.tempPassword(n.patientId)
     if (await d.access.verifyPassword(tempPassword, n.patientPasswordHash)) {
-      return renderFirstAccess({ name: n.patientName, appUrl: d.appUrl, tempPassword })
+      return renderFirstAccess({ name: n.patientName, appUrl: d.appUrl, tempPassword, releaseHours: d.releaseHours })
     }
-    return renderPlanReady({ name: n.patientName, appUrl: d.appUrl })
+    return renderPlanReady({ name: n.patientName, appUrl: d.appUrl, releaseHours: d.releaseHours })
   }
 
   /**

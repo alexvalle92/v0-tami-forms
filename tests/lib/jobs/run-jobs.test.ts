@@ -138,6 +138,7 @@ async function setup(patientCount = 1, o: Overrides = {}) {
     sleep: async () => {},
     access: { tempPassword: (patientId) => deriveTempPassword(ACCESS_SECRET, patientId), verifyPassword },
     appUrl: "https://plana.example.com/",
+    releaseHours: "08:00 às 19:00",
   })
   const generator = { generate: vi.fn(async (_i: { system: string; user: string }) => generated()) }
   const generatePlan = createGeneratePlan({

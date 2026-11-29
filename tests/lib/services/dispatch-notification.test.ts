@@ -33,6 +33,7 @@ const EMAIL = "ana@gmail.com"
 const PHONE = "44991651250"
 const RECIPIENT_WA = `55${PHONE}`
 const APP_URL = "https://plana.nutritamilivalle.com.br/"
+const RELEASE_HOURS = "08:00 às 19:00"
 const ACCESS_SECRET = "segredo-de-teste-com-mais-de-32-caracteres"
 const tempPasswordOf = (patientId: string) => deriveTempPassword(ACCESS_SECRET, patientId)
 
@@ -98,6 +99,7 @@ async function setup(
     },
     access: { tempPassword: opts.tempPassword ?? tempPasswordOf, verifyPassword },
     appUrl: APP_URL,
+    releaseHours: RELEASE_HOURS,
     paymentVideoUrl: opts.paymentVideoUrl,
   })
   return { repos, ids, paymentId: created.paymentId, email, whatsapp, alertAdmin, log, sleeps, dispatch }
@@ -500,7 +502,7 @@ describe("createDispatchNotification", () => {
       expect(s.email.send).toHaveBeenCalledTimes(1)
       const sent = s.email.send.mock.calls[0][0]
       expect(sent).toMatchObject({ to: EMAIL, subject: FIRST_ACCESS_TITLE })
-      expect(sent.html).toBe(renderFirstAccess({ name: NAME, appUrl: APP_URL, tempPassword: plan.tempPassword }).html)
+      expect(sent.html).toBe(renderFirstAccess({ name: NAME, appUrl: APP_URL, tempPassword: plan.tempPassword, releaseHours: RELEASE_HOURS }).html)
       expect(sent.html).toContain(plan.tempPassword)
       expect(sent.text).toContain(`Senha temporária: ${plan.tempPassword}`)
       expect(planRow(s, plan.planIds.email)).toMatchObject({ status: "sent" })
@@ -508,21 +510,21 @@ describe("createDispatchNotification", () => {
       expect(s.alertAdmin).not.toHaveBeenCalled()
     })
 
-    it("WhatsApp de primeiro acesso: as 3 partes, com 3 s entre elas", async () => {
+    it("WhatsApp de primeiro acesso: as 4 partes, com 3 s entre elas", async () => {
       const s = await setup()
       const plan = await completePlan(s, await hashPassword(tempPasswordOf(patientIdOf(s))))
       const parts = toWhatsAppParts(
         FIRST_ACCESS_TITLE,
-        renderFirstAccess({ name: NAME, appUrl: APP_URL, tempPassword: plan.tempPassword }).html,
+        renderFirstAccess({ name: NAME, appUrl: APP_URL, tempPassword: plan.tempPassword, releaseHours: RELEASE_HOURS }).html,
       )
-      expect(parts).toHaveLength(3)
+      expect(parts).toHaveLength(4)
 
       expect(await s.dispatch(plan.planIds.whatsapp)).toBe("sent")
 
       expect(s.whatsapp.sendText.mock.calls).toEqual(parts.map((p) => [RECIPIENT_WA, p]))
-      expect(parts[1]).toContain(`*Senha temporária:* ${plan.tempPassword}`)
-      expect(s.sleeps).toEqual([3000, 3000])
-      expect(planRow(s, plan.planIds.whatsapp)).toMatchObject({ status: "sent", partsSent: 3 })
+      expect(parts[2]).toContain(`*Senha temporária:* ${plan.tempPassword}`)
+      expect(s.sleeps).toEqual([3000, 3000, 3000])
+      expect(planRow(s, plan.planIds.whatsapp)).toMatchObject({ status: "sent", partsSent: 4 })
       expect(s.email.send).not.toHaveBeenCalled()
     })
 
@@ -535,15 +537,15 @@ describe("createDispatchNotification", () => {
 
       const sent = s.email.send.mock.calls[0][0]
       expect(sent.subject).toBe(PLAN_READY_TITLE)
-      expect(sent.html).toBe(renderPlanReady({ name: NAME, appUrl: APP_URL }).html)
+      expect(sent.html).toBe(renderPlanReady({ name: NAME, appUrl: APP_URL, releaseHours: RELEASE_HOURS }).html)
       expect(sent.html).not.toContain(plan.tempPassword)
       expect(sent.text).not.toContain(plan.tempPassword)
 
-      const parts = toWhatsAppParts(PLAN_READY_TITLE, renderPlanReady({ name: NAME, appUrl: APP_URL }).html)
-      expect(parts).toHaveLength(2)
+      const parts = toWhatsAppParts(PLAN_READY_TITLE, renderPlanReady({ name: NAME, appUrl: APP_URL, releaseHours: RELEASE_HOURS }).html)
+      expect(parts).toHaveLength(3)
       expect(s.whatsapp.sendText.mock.calls).toEqual(parts.map((p) => [RECIPIENT_WA, p]))
       expect(s.whatsapp.sendText.mock.calls.map((c) => c[1]).join("\n")).not.toContain(plan.tempPassword)
-      expect(s.sleeps).toEqual([3000])
+      expect(s.sleeps).toEqual([3000, 3000])
     })
 
     it("hash em outro formato (SHA-512 base64): sai o texto de plano novo", async () => {

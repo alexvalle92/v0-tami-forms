@@ -8,6 +8,7 @@ import {
   PAYMENT_LINK_TITLE,
   PLAN_EXPIRING_TITLES,
   PLAN_READY_TITLE,
+  PLAN_RELEASED_TITLE,
   RENEWAL_PAYMENT_LINK_TITLE,
   formatBRL,
   renderFirstAccess,
@@ -17,6 +18,7 @@ import {
   renderPaymentLinkWhatsApp,
   renderPlanExpiring,
   renderPlanReady,
+  renderPlanReleased,
   renderRenewalPaymentLink,
   toWhatsAppParts,
 } from "@/lib/notify/templates"
@@ -24,6 +26,7 @@ import {
 const ENTITIES = ["&#39;", "&amp;", "&quot;", "&lt;", "&gt;"]
 const APP_URL = "https://plana.nutritamilivalle.com.br/"
 const TEMP_PASSWORD = "SWSC8VWD8T"
+const RELEASE_HOURS = "08:00 às 19:00"
 
 describe("renderPaymentLink", () => {
   it("escapa o nome no html, mantém o link literal e o texto mostra o nome real", () => {
@@ -128,84 +131,153 @@ describe("renderPaymentLinkWhatsApp", () => {
 })
 
 describe("renderFirstAccess", () => {
+  const d = { name: "Ana Souza", appUrl: APP_URL, tempPassword: TEMP_PASSWORD, releaseHours: RELEASE_HOURS }
+
   it("primeiro acesso: html exato, em uma linha", () => {
-    expect(renderFirstAccess({ name: "Ana Souza", appUrl: APP_URL, tempPassword: TEMP_PASSWORD }).html).toBe(
-      "Olá Ana Souza! 👋 <br>Seu pagamento foi confirmado e seu <strong>Plano Alimentar Personalizado está pronto</strong>! 🎉 <br><br>" +
-        "Utilize os dados abaixo para realizar seu <strong>primeiro login</strong>: <br>Link: https://plana.nutritamilivalle.com.br/ <br>" +
+    expect(renderFirstAccess(d).html).toBe(
+      "Olá Ana Souza! 👋 Seu pagamento foi confirmado! 🎉 <br><br>" +
+        "A nutri já está montando a sua dieta conforme as respostas do seu questionário. Seu <strong>Plano Alimentar Personalizado</strong> será liberado no app <strong>em até 2 horas (atendimento das 08:00 às 19:00)</strong>, e você recebe um aviso aqui assim que ele estiver disponível. 💚 <br><br>" +
+        "Seu acesso ao app já está pronto. Utilize os dados abaixo para o seu <strong>primeiro login</strong>: <br>Link: https://plana.nutritamilivalle.com.br/ <br>" +
         "🔐 <strong>Usuário:</strong> seu CPF (somente números) <br>🔑 <strong>Senha temporária:</strong> SWSC8VWD8T <br><br>" +
         "Por segurança, recomendamos que você <strong>troque a senha</strong> após o primeiro acesso.",
     )
   })
 
+  it("o texto traz a confirmação, o prazo com o horário de atendimento e a senha", () => {
+    const r = renderFirstAccess({ ...d, tempPassword: "SENHA123" })
+    expect(r.text).toContain("Seu pagamento foi confirmado!")
+    expect(r.text).toContain("em até 2 horas (atendimento das 08:00 às 19:00)")
+    expect(r.text).toContain("Senha temporária: SENHA123")
+  })
+
   it("o assunto é o título do primeiro acesso", () => {
     expect(FIRST_ACCESS_TITLE).toBe("Primeiro Acesso App PlanA")
-    const r = renderFirstAccess({ name: "Ana", appUrl: APP_URL, tempPassword: TEMP_PASSWORD })
-    expect(r.subject).toBe(FIRST_ACCESS_TITLE)
+    expect(renderFirstAccess(d).subject).toBe(FIRST_ACCESS_TITLE)
   })
 
   it("o nome é escapado no HTML e volta legível no texto", () => {
-    const r = renderFirstAccess({ name: "Ana <b> & Cia", appUrl: APP_URL, tempPassword: TEMP_PASSWORD })
+    const r = renderFirstAccess({ ...d, name: "Ana <b> & Cia" })
     expect(r.html).toContain("Olá Ana &lt;b&gt; &amp; Cia!")
     expect(r.text).toContain("Olá Ana <b> & Cia!")
     expect(r.text).not.toContain("&amp;")
   })
 
   it("o texto puro não tem tags e mantém as quebras de linha", () => {
-    const r = renderFirstAccess({ name: "Ana Souza", appUrl: APP_URL, tempPassword: TEMP_PASSWORD })
+    const r = renderFirstAccess(d)
     expect(r.text).not.toMatch(/<[^>]*>/)
     expect(r.text).toContain("Senha temporária: SWSC8VWD8T")
     expect(r.text.split("\n").length).toBeGreaterThan(5)
     expect(r.text).toContain("Link: https://plana.nutritamilivalle.com.br/ \n")
   })
 
-  it("WhatsApp: 3 partes, título em negrito na primeira, senha na segunda", () => {
-    const { html } = renderFirstAccess({ name: "Ana Souza", appUrl: APP_URL, tempPassword: TEMP_PASSWORD })
-    const parts = toWhatsAppParts(FIRST_ACCESS_TITLE, html)
+  it("WhatsApp: 4 partes, título em negrito na primeira, senha na terceira", () => {
+    const parts = toWhatsAppParts(FIRST_ACCESS_TITLE, renderFirstAccess(d).html)
 
-    expect(parts).toHaveLength(3)
+    expect(parts).toHaveLength(4)
     expect(parts[0].startsWith("*Primeiro Acesso App PlanA*\nOlá Ana Souza! 👋")).toBe(true)
-    expect(parts[1]).toContain("*Senha temporária:* SWSC8VWD8T")
-    expect(parts[1]).toContain("Link: https://plana.nutritamilivalle.com.br/")
-    expect(parts[2]).toContain("*troque a senha*")
+    expect(parts[1]).toContain("*em até 2 horas (atendimento das 08:00 às 19:00)*")
+    expect(parts[2]).toContain("*Senha temporária:* SWSC8VWD8T")
+    expect(parts[2]).toContain("Link: https://plana.nutritamilivalle.com.br/")
+    expect(parts[3]).toContain("*troque a senha*")
     for (const p of parts) expect(p).not.toContain("<")
   })
 })
 
 describe("renderPlanReady", () => {
-  it("plano novo disponível: html exato, em uma linha", () => {
-    expect(renderPlanReady({ name: "Ana Souza", appUrl: APP_URL }).html).toBe(
-      "Olá Ana Souza! 👋 <br>Recebemos seu pagamento e seu <strong>novo Plano Alimentar Personalizado já está disponível</strong>. 🎉 <br><br>" +
+  const d = { name: "Ana Souza", appUrl: APP_URL, releaseHours: RELEASE_HOURS }
+
+  it("plano novo a caminho: html exato, em uma linha", () => {
+    expect(renderPlanReady(d).html).toBe(
+      "Olá Ana Souza! 👋 Recebemos seu pagamento! 🎉 <br><br>" +
+        "A nutri já está montando o seu <strong>novo Plano Alimentar Personalizado</strong> conforme as respostas da sua atualização. Ele será liberado no app <strong>em até 2 horas (atendimento das 08:00 às 19:00)</strong>, e você recebe um aviso aqui assim que ele estiver disponível. 💚 <br><br>" +
         "Acesse com seu CPF e a senha que você já usa: <br>https://plana.nutritamilivalle.com.br/",
     )
   })
 
-  it("o assunto é o título do plano novo", () => {
-    expect(PLAN_READY_TITLE).toBe("Seu novo Plano Alimentar está pronto")
-    expect(renderPlanReady({ name: "Ana", appUrl: APP_URL }).subject).toBe(PLAN_READY_TITLE)
+  it("o texto traz o pagamento, o prazo com o horário de atendimento e a senha que a pessoa já usa", () => {
+    const r = renderPlanReady(d)
+    expect(r.text).toContain("Recebemos seu pagamento!")
+    expect(r.text).toContain("novo Plano Alimentar Personalizado")
+    expect(r.text).toContain("em até 2 horas (atendimento das 08:00 às 19:00)")
+    expect(r.text).toContain("a senha que você já usa")
+  })
+
+  it("o assunto é o título do plano a caminho", () => {
+    expect(PLAN_READY_TITLE).toBe("Recebemos seu pagamento: seu novo plano está a caminho")
+    expect(renderPlanReady(d).subject).toBe(PLAN_READY_TITLE)
   })
 
   it("o nome é escapado no HTML e volta legível no texto", () => {
-    const r = renderPlanReady({ name: "Ana <b> & Cia", appUrl: APP_URL })
+    const r = renderPlanReady({ ...d, name: "Ana <b> & Cia" })
     expect(r.html).toContain("Olá Ana &lt;b&gt; &amp; Cia!")
     expect(r.text).toContain("Olá Ana <b> & Cia!")
     expect(r.text).not.toContain("&amp;")
   })
 
   it("o texto puro não tem tags, mantém as quebras de linha e não tem senha", () => {
-    const r = renderPlanReady({ name: "Ana Souza", appUrl: APP_URL })
+    const r = renderPlanReady(d)
     expect(r.text).not.toMatch(/<[^>]*>/)
     expect(r.text).toContain("\n\nAcesse com seu CPF e a senha que você já usa: \nhttps://plana.nutritamilivalle.com.br/")
     expect(r.text).not.toMatch(/senha temporária/i)
   })
 
-  it("WhatsApp: 2 partes, título em negrito na primeira", () => {
-    const { html } = renderPlanReady({ name: "Ana Souza", appUrl: APP_URL })
-    const parts = toWhatsAppParts(PLAN_READY_TITLE, html)
+  it("WhatsApp: 3 partes, título em negrito na primeira", () => {
+    const parts = toWhatsAppParts(PLAN_READY_TITLE, renderPlanReady(d).html)
 
+    expect(parts).toHaveLength(3)
+    expect(parts[0].startsWith("*Recebemos seu pagamento: seu novo plano está a caminho*\nOlá Ana Souza! 👋")).toBe(true)
+    expect(parts[1]).toContain("*novo Plano Alimentar Personalizado*")
+    expect(parts[2]).toBe("Acesse com seu CPF e a senha que você já usa: \nhttps://plana.nutritamilivalle.com.br/")
+  })
+})
+
+describe("renderPlanReleased", () => {
+  const d = { name: "Ana Souza", appUrl: APP_URL, tempPassword: null }
+
+  it("sem senha: html exato, em uma linha", () => {
+    expect(renderPlanReleased(d).html).toBe(
+      "Olá Ana Souza! 👋 Seu <strong>Plano Alimentar Personalizado</strong> está pronto e já foi liberado no app. 🎉 <br><br>" +
+        "Acesse: https://plana.nutritamilivalle.com.br/ <br>Entre com seu CPF e sua senha.",
+    )
+  })
+
+  it("com a senha temporária: acrescenta a linha da senha", () => {
+    const r = renderPlanReleased({ ...d, tempPassword: "SENHA123" })
+    expect(r.html).toBe(
+      "Olá Ana Souza! 👋 Seu <strong>Plano Alimentar Personalizado</strong> está pronto e já foi liberado no app. 🎉 <br><br>" +
+        "Acesse: https://plana.nutritamilivalle.com.br/ <br>Entre com seu CPF e sua senha. <br>" +
+        "🔑 Se ainda não trocou, sua senha temporária é: SENHA123",
+    )
+    expect(r.text).toContain("já foi liberado no app")
+    expect(r.text).toContain("sua senha temporária é: SENHA123")
+  })
+
+  it("sem senha, o texto não fala de senha temporária", () => {
+    const r = renderPlanReleased(d)
+    expect(r.text).toContain("já foi liberado no app")
+    expect(r.text).not.toContain("temporária")
+  })
+
+  it("o assunto é o título do plano liberado", () => {
+    expect(PLAN_RELEASED_TITLE).toBe("Seu Plano Alimentar está liberado! 🎉")
+    expect(renderPlanReleased(d).subject).toBe(PLAN_RELEASED_TITLE)
+  })
+
+  it("o nome e a senha são escapados no HTML e voltam legíveis no texto", () => {
+    const r = renderPlanReleased({ ...d, name: "Ana <b> & Cia", tempPassword: "A<b>&1" })
+    expect(r.html).toContain("Olá Ana &lt;b&gt; &amp; Cia!")
+    expect(r.html).toContain("A&lt;b&gt;&amp;1")
+    expect(r.text).toContain("Olá Ana <b> & Cia!")
+    expect(r.text).toContain("sua senha temporária é: A<b>&1")
+    expect(r.text).not.toMatch(/<\/?(br|strong)>/)
+  })
+
+  it("WhatsApp: título em negrito na primeira parte e nenhuma tag", () => {
+    const parts = toWhatsAppParts(PLAN_RELEASED_TITLE, renderPlanReleased({ ...d, tempPassword: "SENHA123" }).html)
     expect(parts).toHaveLength(2)
-    expect(parts[0].startsWith("*Seu novo Plano Alimentar está pronto*\nOlá Ana Souza! 👋")).toBe(true)
-    expect(parts[0]).toContain("*novo Plano Alimentar Personalizado já está disponível*")
-    expect(parts[1]).toBe("Acesse com seu CPF e a senha que você já usa: \nhttps://plana.nutritamilivalle.com.br/")
+    expect(parts[0].startsWith("*Seu Plano Alimentar está liberado! 🎉*\nOlá Ana Souza! 👋")).toBe(true)
+    expect(parts[1]).toContain("SENHA123")
+    for (const p of parts) expect(p).not.toContain("<")
   })
 })
 

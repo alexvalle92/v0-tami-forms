@@ -2,7 +2,8 @@ import type { ExpiryStage } from "@/lib/renewal/rules"
 
 export const PAYMENT_LINK_TITLE = "✅ Recebi suas respostas! Falta só um passo para o seu plano"
 export const FIRST_ACCESS_TITLE = "Primeiro Acesso App PlanA"
-export const PLAN_READY_TITLE = "Seu novo Plano Alimentar está pronto"
+export const PLAN_READY_TITLE = "Recebemos seu pagamento: seu novo plano está a caminho"
+export const PLAN_RELEASED_TITLE = "Seu Plano Alimentar está liberado! 🎉"
 export const PASSWORD_RESET_TITLE = "Redefinição de senha do PlanA"
 export const RENEWAL_PAYMENT_LINK_TITLE = "Recebemos sua atualização! Falta só o pagamento"
 
@@ -104,30 +105,55 @@ export function renderPaymentLinkWhatsApp(d: { name: string; link: string; video
   return parts
 }
 
-/** Primeiro acesso ao PlanA (§9): link, usuário (CPF) e senha temporária. */
-export function renderFirstAccess(d: { name: string; appUrl: string; tempPassword: string }): {
+/**
+ * Primeiro acesso ao PlanA (§9): confirma o pagamento, avisa que o plano sai em até 2 horas no horário de atendimento
+ * (`releaseHours`, de `formatReleaseHours`) e traz link, usuário (CPF) e senha temporária.
+ */
+export function renderFirstAccess(d: { name: string; appUrl: string; tempPassword: string; releaseHours: string }): {
   subject: string
   html: string
   text: string
 } {
   const html =
-    `Olá ${escapeHtml(d.name)}! 👋 <br>Seu pagamento foi confirmado e seu <strong>Plano Alimentar Personalizado está pronto</strong>! 🎉 <br><br>` +
-    `Utilize os dados abaixo para realizar seu <strong>primeiro login</strong>: <br>Link: ${escapeHtml(d.appUrl)} <br>` +
+    `Olá ${escapeHtml(d.name)}! 👋 Seu pagamento foi confirmado! 🎉 <br><br>` +
+    `A nutri já está montando a sua dieta conforme as respostas do seu questionário. Seu <strong>Plano Alimentar Personalizado</strong> será liberado no app <strong>em até 2 horas (atendimento das ${escapeHtml(d.releaseHours)})</strong>, e você recebe um aviso aqui assim que ele estiver disponível. 💚 <br><br>` +
+    `Seu acesso ao app já está pronto. Utilize os dados abaixo para o seu <strong>primeiro login</strong>: <br>Link: ${escapeHtml(d.appUrl)} <br>` +
     `🔐 <strong>Usuário:</strong> seu CPF (somente números) <br>🔑 <strong>Senha temporária:</strong> ${escapeHtml(d.tempPassword)} <br><br>` +
     `Por segurança, recomendamos que você <strong>troque a senha</strong> após o primeiro acesso.`
   return { subject: FIRST_ACCESS_TITLE, html, text: htmlToText(html) }
 }
 
-/** Plano novo disponível (§9): para quem já tem senha (já trocada, ou em outro formato); não leva senha. */
-export function renderPlanReady(d: { name: string; appUrl: string }): {
+/**
+ * Pagamento confirmado para quem já tem senha própria (§9): o novo plano está a caminho, em até 2 horas no horário de
+ * atendimento (`releaseHours`); não leva senha.
+ */
+export function renderPlanReady(d: { name: string; appUrl: string; releaseHours: string }): {
   subject: string
   html: string
   text: string
 } {
   const html =
-    `Olá ${escapeHtml(d.name)}! 👋 <br>Recebemos seu pagamento e seu <strong>novo Plano Alimentar Personalizado já está disponível</strong>. 🎉 <br><br>` +
+    `Olá ${escapeHtml(d.name)}! 👋 Recebemos seu pagamento! 🎉 <br><br>` +
+    `A nutri já está montando o seu <strong>novo Plano Alimentar Personalizado</strong> conforme as respostas da sua atualização. Ele será liberado no app <strong>em até 2 horas (atendimento das ${escapeHtml(d.releaseHours)})</strong>, e você recebe um aviso aqui assim que ele estiver disponível. 💚 <br><br>` +
     `Acesse com seu CPF e a senha que você já usa: <br>${escapeHtml(d.appUrl)}`
   return { subject: PLAN_READY_TITLE, html, text: htmlToText(html) }
+}
+
+/**
+ * Plano liberado no app (mensagem 2). `tempPassword` só vem quando a senha da cliente ainda é a temporária; então a
+ * mensagem a lembra. A senha só existe no html/texto da mensagem: nunca em log.
+ */
+export function renderPlanReleased(d: { name: string; appUrl: string; tempPassword: string | null }): {
+  subject: string
+  html: string
+  text: string
+} {
+  const password = d.tempPassword ? ` <br>🔑 Se ainda não trocou, sua senha temporária é: ${escapeHtml(d.tempPassword)}` : ""
+  const html =
+    `Olá ${escapeHtml(d.name)}! 👋 Seu <strong>Plano Alimentar Personalizado</strong> está pronto e já foi liberado no app. 🎉 <br><br>` +
+    `Acesse: ${escapeHtml(d.appUrl)} <br>Entre com seu CPF e sua senha.` +
+    password
+  return { subject: PLAN_RELEASED_TITLE, html, text: htmlToText(html) }
 }
 
 /**
