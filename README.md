@@ -18,11 +18,12 @@ O que acontece depois do pagamento:
 
 1. O Asaas avisa o app pelo webhook (seção "Webhook do Asaas"). O app registra o pagamento no banco.
 2. O app calcula as metas de calorias e proteína e pede à IA (Anthropic) o plano alimentar a partir das respostas do quiz. Nome, CPF, e-mail e telefone nunca vão para a IA.
-3. O plano é gravado e passa a ser o plano ativo da pessoa. Se ela já tinha um plano ativo, o antigo passa para `completed`.
+3. O plano é gravado como **aguardando liberação** (`awaiting_release`): a pessoa ainda não o vê no PlanA. Se ela já tinha um plano ativo, ele continua ativo até a liberação.
 4. Quem ainda não tem senha do PlanA recebe uma senha temporária. Quem já tem continua com a que tem.
-5. O app envia os dados de acesso por e-mail e WhatsApp. Se a IA ou um envio falhar, o job repete sozinho.
+5. O app envia a **mensagem 1** (`plan_ready`) por e-mail e WhatsApp: os dados de acesso e o prazo ("em até 2 horas", com o horário de atendimento). Se a IA ou um envio falhar, o job repete sozinho.
+6. A nutri revisa o plano e o libera pelo botão "Liberar plano alimentar" do PlanA. Se ela não liberar, o job libera sozinho depois de `PLAN_AUTO_RELEASE_MINUTES` contados em horário comercial (`PLAN_AUTO_RELEASE_START` a `PLAN_AUTO_RELEASE_END`, São Paulo), a partir do mais tarde entre o envio do questionário e o pagamento. Ao liberar, o plano começa hoje, o anterior passa para `completed` e a pessoa recebe a **mensagem 2** (`plan_released`): o plano está liberado.
 
-Tudo isso leva poucos minutos e não depende de ninguém. Os dados do plano ficam no MySQL; quem lê é o PlanA (seção "Integração com o PlanA").
+Até a mensagem 1, tudo leva poucos minutos e não depende de ninguém. Os dados do plano ficam no MySQL; quem lê é o PlanA (seção "Integração com o PlanA").
 
 ## 2. Requisitos
 
@@ -55,7 +56,7 @@ O servidor abre em `http://localhost:5000` (a porta é sempre 5000). As migratio
 
 O modelo está em `.env.example`. Nenhuma variável começa com `NEXT_PUBLIC_`: todas ficam só no servidor.
 
-Uma variável **vazia** é tratada como inválida. O app se recusa a iniciar e lista o que está errado. Para usar o valor padrão, **remova** a variável; não deixe `NOME=` em branco. A exceção são as `META_*` e as `GOOGLE_ADS_*`: em branco contam como ausentes e, com a chave correspondente desligada, nem são conferidas.
+Uma variável **vazia** é tratada como inválida. O app se recusa a iniciar e lista o que está errado. Para usar o valor padrão, **remova** a variável; não deixe `NOME=` em branco. A exceção são as `META_*` e as `GOOGLE_ADS_*`: em branco contam como ausentes e, com a chave correspondente desligada, nem são conferidas. As `PLAN_AUTO_RELEASE_*` em branco também contam como ausentes (usam o padrão).
 
 | Variável | Obrigatória | Para que serve |
 |---|---|---|
@@ -89,6 +90,9 @@ Uma variável **vazia** é tratada como inválida. O app se recusa a iniciar e l
 | `PAYMENT_DISCOUNT_ENABLED` | não | `true` liga o desconto automático na cobrança não paga; `false` (padrão) desliga. Veja "Desconto automático na cobrança não paga" |
 | `PAYMENT_DISCOUNT_AMOUNT` | não | Valor com desconto, com ponto e até 2 casas. Padrão `29.90`. Ignorado com o desconto desligado |
 | `PAYMENT_DISCOUNT_DUE_DAYS` | não | Dias de validade da condição especial, contados a partir do dia em que o desconto é aplicado. Padrão `5`. Ignorado com o desconto desligado |
+| `PLAN_AUTO_RELEASE_MINUTES` | não | Minutos, contados só dentro do horário comercial, até o job liberar sozinho o plano que a nutri não liberou. Inteiro de `0` a `10080` (7 dias). Padrão `90` (abaixo das 2 horas prometidas na mensagem 1). `0` desliga a liberação automática: só o botão do PlanA libera |
+| `PLAN_AUTO_RELEASE_START` | não | Início do horário comercial (São Paulo), `HH:MM`. Padrão `08:00`. Também vai no texto da mensagem 1 |
+| `PLAN_AUTO_RELEASE_END` | não | Fim do horário comercial (São Paulo), `HH:MM`, depois do início. Padrão `19:00`. Também vai no texto da mensagem 1 |
 | `META_TRACKING_ENABLED` | não | `true` liga o Pixel da Meta e a API de Conversões; `false` (padrão) desliga tudo. Veja a seção "Pixel da Meta e API de Conversões" |
 | `META_PIXEL_ID` | se `META_TRACKING_ENABLED=true` | Id do Pixel da Meta, só dígitos |
 | `META_CAPI_TOKEN` | se `META_TRACKING_ENABLED=true` | Token de acesso da API de Conversões |
@@ -136,6 +140,22 @@ Use o mesmo comando para gerar `ASAAS_WEBHOOK_TOKEN` e `ACCESS_PASSWORD_SECRET`,
 - **A `0003` não tem volta simples:** para voltar ao código anterior deste app (ou ao PlanA do primeiro ciclo), é preciso recriar antes as duas colunas em `meal_plans`; sem elas, o código anterior quebra.
 
 O app aplica as migrations do banco **a cada inicialização**. Se a configuração estiver inválida ou o banco inacessível, o processo encerra e o log diz o motivo.
+
+### Deploy da liberação do plano
+
+Sem migration (o status `awaiting_release` cabe na coluna que já existe). Aqui a ordem é a inversa da habitual:
+
+1. Suba o **PlanA primeiro**. Ele passa a esconder da pessoa os planos aguardando liberação e ganha o botão "Liberar plano alimentar". Na ordem inversa, a pessoa veria planos ainda não liberados.
+2. Antes de subir este app, confira que não há `plan_ready` pendente (nem esperando nova tentativa) na fila. Essas mensagens sairiam com o texto novo ("será liberado em até 2 horas") para um plano que já está ativo. O resultado esperado é `0`; se não for, espere a fila esvaziar:
+
+   ```sql
+   SELECT COUNT(*) FROM notifications WHERE kind = 'plan_ready' AND status = 'pending';
+   ```
+
+   Pelo mesmo motivo, não reabra com `/api/jobs/retry` uma `plan_ready` que falhou antes do deploy.
+3. Suba este app com `PLAN_AUTO_RELEASE_MINUTES`, `PLAN_AUTO_RELEASE_START` e `PLAN_AUTO_RELEASE_END` (ou sem elas, para usar os padrões).
+
+Os planos já ativos no deploy não mudam.
 
 ## Webhook do Asaas
 
@@ -538,9 +558,10 @@ A cada 2 minutos o app executa uma rodada que:
 
 - termina as cobranças que o Asaas não conseguiu criar antes (até 20 por rodada);
 - gera os planos alimentares que ficaram pendentes (até 3 por rodada). Normalmente o plano sai logo depois do pagamento; esta etapa é a rede de segurança para quando a geração falhou ou o app reiniciou no meio;
+- libera os planos aguardando liberação cujo prazo já passou (`PLAN_AUTO_RELEASE_MINUTES` em horário comercial, a partir do mais tarde entre o envio do questionário e o pagamento; até 20 por rodada). Com `PLAN_AUTO_RELEASE_MINUTES=0` a etapa não roda. O plano que a nutri já liberou pelo PlanA é ignorado;
 - enfileira os avisos de vencimento do plano (ver "Integração com o PlanA"). Esta etapa só age entre **9h e 20h de São Paulo**: fora desse horário a rodada a ignora e a primeira rodada dentro da janela cria os avisos do dia (nunca duplica);
 - com `PAYMENT_DISCOUNT_ENABLED=true`, aplica o desconto nas cobranças de ontem que ainda não foram pagas (até 50 por rodada, só entre **9h e 20h de São Paulo**; ver "Desconto automático na cobrança não paga");
-- envia os e-mails e WhatsApps pendentes (até 50 por rodada). Os das etapas anteriores, inclusive os avisos de vencimento e os do desconto, já saem na mesma rodada.
+- envia os e-mails e WhatsApps pendentes (até 50 por rodada). Os das etapas anteriores, inclusive as mensagens de plano liberado, os avisos de vencimento e os do desconto, já saem na mesma rodada.
 
 Quando uma tentativa falha, a espera cresce: 2, 4, 8, 16 e 32 minutos; depois, 60 minutos entre tentativas. O limite é de **8 tentativas** por cobrança, **5** por geração de plano (esperas de 2, 4, 8 e 16 minutos) e **5** por mensagem. Esgotado o limite, o item vira falha definitiva e um e-mail é enviado para `ADMIN_ALERT_EMAIL`.
 
@@ -669,7 +690,7 @@ Depois do retry, o app dispara uma rodada logo em seguida. Se já houver uma rod
 O PlanA (repositório `dieta-app`) é quem mostra o plano para a pessoa e onde o admin administra os cadastros. Ele usa **este mesmo MySQL**.
 
 - **Este app é dono de todas as tabelas.** As migrations (`lib/db/migrations`) criam também as do PlanA: `admins`, `recipes`, `meal_categories`, `allowed_meal_items`, `app_settings` e `password_reset_tokens`. O PlanA não cria nem altera tabela; no boot ele confere se elas existem e, se faltar alguma, encerra e lista o que falta.
-- **Ordem de deploy:** primeiro este app (aplica as migrations), depois o PlanA. Quando o schema mudar, este app sobe antes.
+- **Ordem de deploy:** primeiro este app (aplica as migrations), depois o PlanA. Quando o schema mudar, este app sobe antes. Exceções: as opções de substituição (abaixo) e a liberação do plano (seção "Deploy da liberação do plano"), em que o PlanA sobe antes.
 - **Schema:** `lib/db/schema.ts` é a fonte. O PlanA mantém uma cópia idêntica; depois de mudar o schema aqui, rode `pnpm db:sync-schema` no PlanA.
 - **Mensagens:** todo e-mail e WhatsApp sai por aqui. O PlanA grava a mensagem de recuperação de senha em `notifications` (`kind = 'password_reset'`) e pede o envio imediato em `POST /api/notifications/dispatch` (seção "Operação"). Se esse pedido falhar, o job de 2 minutos envia.
 - **Opções de substituição:** cada refeição de `plan_data.meals` pode ter `substitutes` (opcional), uma lista de `{ foods, calories }` no mesmo formato da opção principal, que o paciente come no lugar dela. A IA gera exatamente 1 substituta em toda refeição, menos no almoço (nome que, sem acento, contém "almoco"), que fica sem a chave. `validatePlan` recusa o plano (e a geração tenta de novo) se a quantidade não bater, se a substituta tiver mais de 10% de diferença de calorias em relação à principal ou se faltar quantidade em alguma linha. O total do plano soma só as principais. **Ordem de deploy:** o PlanA sobe **antes** deste app; ele mostra as substitutas e o editor do admin as preserva ao salvar. Se este app gerasse substitutas antes, o paciente não as veria e um admin que salvasse o plano as apagaria. Não há migration nem variável nova.
@@ -700,6 +721,24 @@ curl -X POST https://SEU-DOMINIO/api/renewals \
   }'
 ```
 
+**Liberação do plano** (`POST /api/meal-plans/release`): o botão "Liberar plano alimentar" do admin do PlanA chama este endpoint. Exige `Authorization: Bearer <JOBS_TOKEN>` e o corpo `{ "mealPlanId": "<uuid>" }` (até 1 KB). Libera o plano que está aguardando liberação (começa hoje, o anterior passa para `completed`, a pessoa recebe a `plan_released`, enviada logo depois da resposta; se esse envio falhar, o job envia). A liberação também conclui outro plano da mesma pessoa que ainda aguardava liberação e foi criado antes deste, para o job não liberar depois o plano antigo por cima do novo.
+
+| Resposta | Quando |
+|---|---|
+| `200 { "ok": true, "released": true }` | plano liberado agora |
+| `200 { "ok": true, "released": false }` | o plano já não aguardava liberação (já liberado, pelo botão ou pelo job); nada muda |
+| `400 { "ok": false }` | corpo ilegível ou fora do formato |
+| `401 { "ok": false }` | token ausente ou errado |
+| `404 { "ok": false }` | plano inexistente |
+| `500 { "ok": false }` | falha do banco; nada mudou |
+
+```bash
+curl -X POST https://SEU-DOMINIO/api/meal-plans/release \
+  -H "Authorization: Bearer SEU_JOBS_TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"mealPlanId":"ID_DO_PLANO"}'
+```
+
 **Avisos de vencimento do plano:** o job de 2 minutos enfileira em `notifications` (`kind = plan_expiring_d5`, `plan_expiring_d2` e `plan_expiring_d0`), por e-mail e WhatsApp, o aviso dos planos `active` que vencem em 5 dias, em 2 dias e no dia do vencimento, só entre 9h e 20h de São Paulo. Sai um aviso por plano, canal e estágio. Nos avisos de 2 dias e do dia, a mensagem leva o link de pagamento quando a renovação já foi pedida; quando a renovação já está paga, não há aviso. Paciente sem telefone recebe só o e-mail. Depois de vencido não há mensagem; só o alerta na tela do PlanA. No envio o aviso é conferido de novo: se ele atrasou (novas tentativas, reabertura com `/api/jobs/retry`) e nesse meio-tempo a renovação foi paga, o plano deixou de ser `active` ou já venceu, a mensagem não sai, vira `failed` com `last_error.step = notify.stale` e não gera alerta.
 
 **Formato do hash** em `patients.password_hash` e `admins.password_hash`:
@@ -715,7 +754,7 @@ scrypt$16384$8$1$<salt>$<hash>
 **Campos que o PlanA usa:**
 
 - `patients.must_change_password`: este app grava `true` ao criar a senha temporária; o PlanA exige a troca e zera o campo. Este app não depende dele para escolher a mensagem: ele compara a senha gravada com a temporária.
-- `meal_plans.status`: `active`, `completed` ou `cancelled`. Este app cria o plano novo como `active` e passa os outros planos `active` da mesma pessoa para `completed`; o PlanA aplica a mesma regra nos planos criados pelo admin. Quem só tem plano `cancelled` ou `completed` não vê plano.
+- `meal_plans.status`: `awaiting_release`, `active`, `completed` ou `cancelled`. Este app cria o plano da IA como `awaiting_release` (a pessoa não o vê) e, na liberação, o torna `active` e passa os outros planos `active` da mesma pessoa para `completed`; o PlanA aplica a mesma regra nos planos criados pelo admin. Quem só tem plano `cancelled` ou `completed` não vê plano.
 - `meal_plans.plan_data` (JSON): `meals[]` (`name`, `time`, `foods` com uma linha por alimento, `calories` em texto), `calories` (número) e `observations`.
 - O e-mail do paciente não é único; a identidade é o CPF (`patients.cpf`, 11 dígitos).
 
