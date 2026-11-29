@@ -87,7 +87,10 @@ const envSchema = z.object({
 }).superRefine((env, ctx) => {
   const issue = (name: string, message: string) => ctx.addIssue({ code: z.ZodIssueCode.custom, path: [name], message })
   // Ao contrário do desconto, a liberação automática vale sempre: valor inválido derruba o boot.
-  if (!/^\d+$/.test(env.PLAN_AUTO_RELEASE_MINUTES)) issue("PLAN_AUTO_RELEASE_MINUTES", "inteiro de 0 em diante (0 desliga)")
+  // Teto de 10080 (7 dias): acima disso é erro de digitação, e números enormes perdem precisão.
+  if (!/^\d+$/.test(env.PLAN_AUTO_RELEASE_MINUTES) || Number(env.PLAN_AUTO_RELEASE_MINUTES) > 10080) {
+    issue("PLAN_AUTO_RELEASE_MINUTES", "inteiro de 0 a 10080 (0 desliga; 10080 = 7 dias)")
+  }
   if (env.PLAN_AUTO_RELEASE_END <= env.PLAN_AUTO_RELEASE_START) {
     issue("PLAN_AUTO_RELEASE_END", "o fim do horário comercial precisa ser depois do início")
   }

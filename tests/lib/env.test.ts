@@ -272,6 +272,13 @@ describe("parseEnv: liberação automática do plano", () => {
     expect(parseEnv({ ...valid, PLAN_AUTO_RELEASE_MINUTES: "120" }).PLAN_AUTO_RELEASE_MINUTES).toBe(120)
   })
 
+  it("aceita até 10080 minutos (7 dias) e rejeita acima disso citando a variável", () => {
+    expect(parseEnv({ ...valid, PLAN_AUTO_RELEASE_MINUTES: "10080" }).PLAN_AUTO_RELEASE_MINUTES).toBe(10080)
+    for (const minutes of ["10081", "99999999999999999999"]) {
+      expect(() => parseEnv({ ...valid, PLAN_AUTO_RELEASE_MINUTES: minutes })).toThrow(/PLAN_AUTO_RELEASE_MINUTES/)
+    }
+  })
+
   it("lê o horário comercial configurado", () => {
     const env = parseEnv({ ...valid, PLAN_AUTO_RELEASE_START: "09:30", PLAN_AUTO_RELEASE_END: "18:00" })
     expect(env.PLAN_AUTO_RELEASE_START).toBe("09:30")
