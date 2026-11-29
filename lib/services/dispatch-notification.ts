@@ -11,6 +11,7 @@ import {
   renderPaymentLinkWhatsApp,
   renderPlanExpiring,
   renderPlanReady,
+  renderPlanReleased,
   renderRenewalPaymentLink,
   toWhatsAppParts,
   type WhatsAppPart,
@@ -38,7 +39,7 @@ export class PermanentNotificationError extends Error {
 
 /**
  * Envia uma notificação enfileirada (e-mail ou WhatsApp; `payment_link`, `payment_discount`, `plan_ready`,
- * `password_reset` ou `plan_expiring_d5|d2|d0`). O `payment_link` e o `payment_discount` de quem já tem senha usam o
+ * `plan_released`, `password_reset` ou `plan_expiring_d5|d2|d0`). O `payment_link` e o `payment_discount` de quem já tem senha usam o
  * texto da renovação. O WhatsApp é retomável: cada parte enviada é gravada (`parts_sent`), então uma nova tentativa
  * continua da próxima parte e não reenvia as anteriores.
  * Falhas viram nova tentativa com backoff; a definitiva (erro permanente ou 5ª tentativa) alerta o admin.
@@ -127,7 +128,8 @@ export function createDispatchNotification(d: {
   /**
    * Conteúdo conforme o `kind`. No `plan_ready` a escolha é feita agora, contra a credencial atual do paciente (§9):
    * a senha ainda é a temporária derivada → primeiro acesso; qualquer outra coisa (já trocada, ou hash em outro
-   * formato, que `verifyPassword` recusa) → plano novo disponível. Sem credencial é erro (vira nova tentativa).
+   * formato, que `verifyPassword` recusa) → plano novo disponível. O `plan_released` usa a mesma conferência para
+   * decidir se lembra a senha temporária. Sem credencial é erro (vira nova tentativa).
    * A senha temporária só existe nesta função e no corpo da mensagem: nunca em log nem em erro.
    */
   async function renderMessage(
@@ -183,7 +185,12 @@ export function createDispatchNotification(d: {
 
     if (!n.patientPasswordHash) throw new Error("patient without password hash")
     const tempPassword = d.access.tempPassword(n.patientId)
-    if (await d.access.verifyPassword(tempPassword, n.patientPasswordHash)) {
+    const stillTemporary = await d.access.verifyPassword(tempPassword, n.patientPasswordHash)
+    // Plano liberado: a senha temporária só é lembrada se a cliente ainda não a trocou.
+    if (n.kind === "plan_released") {
+      return renderPlanReleased({ name: n.patientName, appUrl: d.appUrl, tempPassword: stillTemporary ? tempPassword : null })
+    }
+    if (stillTemporary) {
       return renderFirstAccess({ name: n.patientName, appUrl: d.appUrl, tempPassword, releaseHours: d.releaseHours })
     }
     return renderPlanReady({ name: n.patientName, appUrl: d.appUrl, releaseHours: d.releaseHours })

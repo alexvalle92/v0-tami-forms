@@ -11,6 +11,7 @@ import {
   PAYMENT_LINK_TITLE,
   PLAN_EXPIRING_TITLES,
   PLAN_READY_TITLE,
+  PLAN_RELEASED_TITLE,
   RENEWAL_PAYMENT_LINK_TITLE,
   renderFirstAccess,
   renderPasswordReset,
@@ -19,6 +20,7 @@ import {
   renderPaymentLinkWhatsApp,
   renderPlanExpiring,
   renderPlanReady,
+  renderPlanReleased,
   renderRenewalPaymentLink,
   toWhatsAppParts,
 } from "@/lib/notify/templates"
@@ -540,6 +542,8 @@ describe("createDispatchNotification", () => {
       expect(sent.html).toBe(renderPlanReady({ name: NAME, appUrl: APP_URL, releaseHours: RELEASE_HOURS }).html)
       expect(sent.html).not.toContain(plan.tempPassword)
       expect(sent.text).not.toContain(plan.tempPassword)
+      expect(sent.html).toContain("atendimento das 08:00 às 19:00")
+      expect(sent.text).toContain("atendimento das 08:00 às 19:00")
 
       const parts = toWhatsAppParts(PLAN_READY_TITLE, renderPlanReady({ name: NAME, appUrl: APP_URL, releaseHours: RELEASE_HOURS }).html)
       expect(parts).toHaveLength(3)
@@ -620,6 +624,78 @@ describe("createDispatchNotification", () => {
       })
       expect(loggedText(s.log)).not.toBe("[]")
       expect(everything).not.toContain(plan.tempPassword)
+    })
+  })
+
+  describe("plan_released", () => {
+    const changedHash = () => hashPassword("minha-senha-nova-123")
+
+    /** Conclui o plano, libera e devolve os ids das `plan_released` (uma por canal). */
+    async function released(s: Setup, passwordHash: string | null) {
+      const plan = await completePlan(s, passwordHash)
+      const [awaiting] = await s.repos.mealPlans.listAwaitingRelease(10)
+      await s.repos.mealPlans.release(awaiting.id, { now: NOW, channels: ["email", "whatsapp"] })
+      const rows = [...s.repos.state.notifications.values()].filter((n) => n.kind === "plan_released")
+      const ids = Object.fromEntries(rows.map((n) => [n.channel, n.id])) as Record<Channel, string>
+      return { ids, tempPassword: plan.tempPassword }
+    }
+
+    it("senha ainda temporária: o e-mail avisa a liberação e lembra a senha", async () => {
+      const s = await setup()
+      const plan = await released(s, await hashPassword(tempPasswordOf(patientIdOf(s))))
+
+      expect(await s.dispatch(plan.ids.email)).toBe("sent")
+
+      expect(s.email.send).toHaveBeenCalledTimes(1)
+      const sent = s.email.send.mock.calls[0][0]
+      expect(sent).toMatchObject({ to: EMAIL, subject: PLAN_RELEASED_TITLE })
+      expect(sent.html).toContain("já foi liberado no app")
+      expect(sent.html).toContain(plan.tempPassword)
+      expect(sent.html).toBe(renderPlanReleased({ name: NAME, appUrl: APP_URL, tempPassword: plan.tempPassword }).html)
+      expect(planRow(s, plan.ids.email)).toMatchObject({ status: "sent" })
+      expect(s.alertAdmin).not.toHaveBeenCalled()
+    })
+
+    it("senha já trocada: sai sem a menção à senha temporária", async () => {
+      const s = await setup()
+      const plan = await released(s, await changedHash())
+
+      expect(await s.dispatch(plan.ids.email)).toBe("sent")
+
+      const sent = s.email.send.mock.calls[0][0]
+      expect(sent.subject).toBe(PLAN_RELEASED_TITLE)
+      expect(sent.html).toContain("já foi liberado no app")
+      expect(sent.html).not.toContain("temporária")
+      expect(sent.html).not.toContain(plan.tempPassword)
+      expect(sent.text).not.toContain(plan.tempPassword)
+    })
+
+    it("paciente sem hash: nova tentativa agendada, nada é enviado", async () => {
+      const s = await setup()
+      const plan = await released(s, null)
+
+      expect(await s.dispatch(plan.ids.email)).toBe("retry_scheduled")
+
+      expect(s.email.send).not.toHaveBeenCalled()
+      expect(planRow(s, plan.ids.email)).toMatchObject({ status: "pending", attempts: 1 })
+      expect(planRow(s, plan.ids.email).lastError).toMatchObject({ step: "notify.email" })
+      expect(s.alertAdmin).not.toHaveBeenCalled()
+    })
+
+    it("WhatsApp: sai em partes, como toWhatsAppParts, com 3 s entre elas", async () => {
+      const s = await setup()
+      const plan = await released(s, await hashPassword(tempPasswordOf(patientIdOf(s))))
+      const parts = toWhatsAppParts(
+        PLAN_RELEASED_TITLE,
+        renderPlanReleased({ name: NAME, appUrl: APP_URL, tempPassword: plan.tempPassword }).html,
+      )
+
+      expect(await s.dispatch(plan.ids.whatsapp)).toBe("sent")
+
+      expect(s.whatsapp.sendText.mock.calls).toEqual(parts.map((p) => [RECIPIENT_WA, p]))
+      expect(s.sleeps).toEqual(parts.slice(1).map(() => 3000))
+      expect(planRow(s, plan.ids.whatsapp)).toMatchObject({ status: "sent", partsSent: parts.length })
+      expect(s.email.send).not.toHaveBeenCalled()
     })
   })
 
