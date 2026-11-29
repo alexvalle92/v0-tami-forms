@@ -18,14 +18,20 @@ import {
 
 export const GADS_SENT_KEY = "tf_gads_sent"
 export const GADS_CLICK_KEY = "tf_gads_click"
+/** Quanto a conversão espera a confirmação do gtag antes de liberar quem vai sair da página. */
+export const CONVERSION_WAIT_MS = 1000
 
 export type GoogleAds = {
   /** Ponto único que decide se rastreia. Hoje é "a tag foi configurada"; o consentimento entra aqui. */
   trackingAllowed(): boolean
   /** Lê o identificador de clique da URL e o guarda para as etapas seguintes. Chamar ao abrir o quiz. */
   captureClick(): void
-  /** Dispara a conversão (uma vez por sessão), se ela tiver rótulo configurado. */
-  conversion(name: GoogleAdsBrowserConversion): void
+  /**
+   * Dispara a conversão (uma vez por sessão), se ela tiver rótulo configurado. A promessa resolve quando o gtag
+   * confirma o envio, ou em `CONVERSION_WAIT_MS` sem confirmação, ou na hora se não há o que enviar. Nunca
+   * rejeita. Quem redireciona logo depois (o checkout) a espera, para o envio não ser cortado pela navegação.
+   */
+  conversion(name: GoogleAdsBrowserConversion): Promise<void>
   /** Identificadores de clique para o envio do quiz, ou `undefined` sem rastreamento ou sem clique. */
   attributionForSubmit(): SubmitGoogleAdsInput | undefined
 }
@@ -179,24 +185,42 @@ export function createGoogleAds(d: GoogleAdsDeps): GoogleAds {
       try {
         const cfg = config()
         const sid = sessionId()
-        if (!cfg?.tagId || !sid) return
+        if (!cfg?.tagId || !sid) return Promise.resolve()
         const label = name === "Lead" ? cfg.leadLabel : cfg.checkoutLabel
-        if (!label) return
+        if (!label) return Promise.resolve()
         // O transaction_id deduplica no Google se a mesma sessão disparar de novo (outra aba, recarga).
         const transactionId = `${GOOGLE_ADS_TRANSACTION_PREFIX[name]}:${sid}`
-        if (alreadySent(transactionId)) return
+        if (alreadySent(transactionId)) return Promise.resolve()
         const gtag = safe(() => d.gtag ?? null, null)
-        if (typeof gtag !== "function") return
+        if (typeof gtag !== "function") return Promise.resolve()
         markSent(transactionId)
 
-        const params: Record<string, unknown> = { send_to: `${cfg.tagId}/${label}`, transaction_id: transactionId }
-        if (name === "InitiateCheckout") {
-          params.value = Number(cfg.value)
-          params.currency = "BRL"
-        }
-        gtag("event", "conversion", params)
+        return new Promise<void>((resolve) => {
+          // O limite é nosso, não o `event_timeout` do gtag: com o gtag.js bloqueado, a fila do <head> aceita
+          // o comando e nunca chama o callback.
+          const timer = setTimeout(resolve, CONVERSION_WAIT_MS)
+          const done = () => {
+            clearTimeout(timer)
+            resolve()
+          }
+          const params: Record<string, unknown> = {
+            send_to: `${cfg.tagId}/${label}`,
+            transaction_id: transactionId,
+            event_callback: done,
+          }
+          if (name === "InitiateCheckout") {
+            params.value = Number(cfg.value)
+            params.currency = "BRL"
+          }
+          try {
+            gtag("event", "conversion", params)
+          } catch {
+            done()
+          }
+        })
       } catch {
         // o rastreamento nunca quebra o quiz
+        return Promise.resolve()
       }
     },
 
@@ -215,7 +239,7 @@ export function createGoogleAds(d: GoogleAdsDeps): GoogleAds {
 const NOOP_GOOGLE_ADS: GoogleAds = {
   trackingAllowed: () => false,
   captureClick() {},
-  conversion() {},
+  conversion: () => Promise.resolve(),
   attributionForSubmit: () => undefined,
 }
 

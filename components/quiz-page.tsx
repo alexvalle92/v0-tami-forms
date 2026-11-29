@@ -97,6 +97,8 @@ export function QuizPage({ offer }: { offer: PriceOffer }) {
   const [answers, setAnswers] = useState<Record<string, any>>({})
   const [showJSON, setShowJSON] = useState(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
+  // Clique no botão final: segura um segundo clique enquanto espera a conversão do Google Ads antes de redirecionar.
+  const [isRedirecting, setIsRedirecting] = useState(false)
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [errorModal, setErrorModal] = useState({ isOpen: false, message: "" })
 
@@ -232,7 +234,7 @@ export function QuizPage({ offer }: { offer: PriceOffer }) {
     // Lead: saiu da etapa do e-mail (índice 23) para a seguinte, o que só acontece com o e-mail validado.
     if (stepRef.current?.step === 23 && currentStep === 24) {
       meta.event("Lead", { user: { email: answersRef.current.email } })
-      googleAds.conversion("Lead")
+      void googleAds.conversion("Lead")
     }
     stepRef.current = { step: currentStep, enteredAtMs: nowMs }
   }, [currentStep, tracker, meta, googleAds])
@@ -243,6 +245,15 @@ export function QuizPage({ offer }: { offer: PriceOffer }) {
     meta.event("ViewContent", {})
     googleAds.captureClick()
   }, [meta, googleAds])
+
+  // Voltar do checkout pelo "voltar" do navegador pode restaurar a página do cache com o botão final travado.
+  useEffect(() => {
+    const onShow = (e: PageTransitionEvent) => {
+      if (e.persisted) setIsRedirecting(false)
+    }
+    window.addEventListener("pageshow", onShow)
+    return () => window.removeEventListener("pageshow", onShow)
+  }, [])
 
   // Saída da página: um page_hide por período oculto, enviado com sendBeacon.
   useEffect(() => {
@@ -293,14 +304,18 @@ export function QuizPage({ offer }: { offer: PriceOffer }) {
     URL.revokeObjectURL(url)
   }
 
-  const handleFinalRedirect = () => {
+  const handleFinalRedirect = async () => {
+    if (isRedirecting) return
+    setIsRedirecting(true)
     meta.event("InitiateCheckout", {
       user: { email: answers.email, phone: answers.whatsapp, name: answers.nome_completo },
     })
-    googleAds.conversion("InitiateCheckout")
+    const googleAdsSent = googleAds.conversion("InitiateCheckout")
     const linkPagamento = sessionStorage.getItem("linkPagamento")
     tracker.track({ event: "checkout_click", step: 28, stepSlug: "checkout", hasPaymentLink: !!linkPagamento })
     tracker.flush({ beacon: true })
+    // Sair da página logo após o gtag pode cortar o envio da conversão; espera a confirmação (até 1 s).
+    await googleAdsSent
     if (linkPagamento) {
       sessionStorage.removeItem("quizAnswers")
       window.location.href = linkPagamento
@@ -1427,10 +1442,10 @@ export function QuizPage({ offer }: { offer: PriceOffer }) {
 
               <button
                 onClick={handleFinalRedirect}
-                disabled={isSubmitting}
+                disabled={isSubmitting || isRedirecting}
                 className="w-full bg-[#4f6e2c] text-white font-bold py-5 px-6 rounded-xl hover:brightness-90 transition-all disabled:opacity-50 disabled:cursor-not-allowed text-lg md:text-xl flex items-center justify-center gap-3 shadow-lg hover:shadow-xl active:scale-95 min-h-[60px]"
               >
-                {isSubmitting ? (
+                {isSubmitting || isRedirecting ? (
                   <>
                     <Loader className="w-6 h-6 animate-spin" />
                     Processando...

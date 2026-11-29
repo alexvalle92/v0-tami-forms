@@ -1,5 +1,11 @@
-import { describe, expect, it, vi } from "vitest"
-import { GADS_CLICK_KEY, GADS_SENT_KEY, createGoogleAds, type GoogleAdsDeps } from "@/lib/client/google-ads"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import {
+  CONVERSION_WAIT_MS,
+  GADS_CLICK_KEY,
+  GADS_SENT_KEY,
+  createGoogleAds,
+  type GoogleAdsDeps,
+} from "@/lib/client/google-ads"
 
 const SID = "123e4567-e89b-42d3-a456-426614174000"
 const CONFIG = { tagId: "AW-123456789", value: "39.90", leadLabel: "lead-LBL", checkoutLabel: "ic-LBL" }
@@ -42,6 +48,7 @@ describe("createGoogleAds: conversões", () => {
     expect(t.gtag).toHaveBeenCalledWith("event", "conversion", {
       send_to: "AW-123456789/lead-LBL",
       transaction_id: `lead:${SID}`,
+      event_callback: expect.any(Function),
     })
   })
 
@@ -54,6 +61,7 @@ describe("createGoogleAds: conversões", () => {
       transaction_id: `ic:${SID}`,
       value: 39.9,
       currency: "BRL",
+      event_callback: expect.any(Function),
     })
   })
 
@@ -90,6 +98,71 @@ describe("createGoogleAds: conversões", () => {
       },
     })
     expect(() => t.ads.conversion("InitiateCheckout")).not.toThrow()
+  })
+})
+
+describe("createGoogleAds: espera do envio (antes de sair da página)", () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  /** A promessa já se resolveu? Deixa as microtarefas rodarem antes de responder. */
+  async function settled(p: Promise<void>): Promise<boolean> {
+    let done = false
+    void p.then(() => {
+      done = true
+    })
+    await Promise.resolve()
+    await Promise.resolve()
+    return done
+  }
+
+  it("resolve quando o gtag confirma o envio (event_callback), antes do limite", async () => {
+    vi.useFakeTimers()
+    const t = setup()
+    const sent = t.ads.conversion("InitiateCheckout")
+    expect(await settled(sent)).toBe(false)
+
+    const params = t.gtag.mock.calls[0][2] as { event_callback: () => void }
+    params.event_callback()
+
+    expect(await settled(sent)).toBe(true)
+  })
+
+  it("sem confirmação do gtag (gtag.js bloqueado ou lento), resolve no limite de espera", async () => {
+    vi.useFakeTimers()
+    const t = setup()
+    const sent = t.ads.conversion("InitiateCheckout")
+
+    vi.advanceTimersByTime(CONVERSION_WAIT_MS - 1)
+    expect(await settled(sent)).toBe(false)
+    vi.advanceTimersByTime(1)
+    expect(await settled(sent)).toBe(true)
+  })
+
+  it("o limite de espera é de no máximo 1 segundo", () => {
+    expect(CONVERSION_WAIT_MS).toBeLessThanOrEqual(1000)
+  })
+
+  it("resolve na hora quando não há o que enviar (sem config, sem rótulo, já enviada)", async () => {
+    vi.useFakeTimers()
+    expect(await settled(setup({ config: null }).ads.conversion("InitiateCheckout"))).toBe(true)
+    const noLabel = setup({ config: { tagId: "AW-1", value: "39.90" } })
+    expect(await settled(noLabel.ads.conversion("InitiateCheckout"))).toBe(true)
+
+    const t = setup()
+    void t.ads.conversion("InitiateCheckout")
+    expect(await settled(t.ads.conversion("InitiateCheckout"))).toBe(true)
+  })
+
+  it("gtag que lança resolve na hora", async () => {
+    vi.useFakeTimers()
+    const t = setup({
+      gtag: () => {
+        throw new Error("gtag quebrado")
+      },
+    })
+    expect(await settled(t.ads.conversion("InitiateCheckout"))).toBe(true)
   })
 })
 

@@ -244,7 +244,7 @@ O quiz avisa o Google Ads de quem chegou por um anúncio e comprou, para a campa
 |---|---|---|
 | `page_view` | Abriu qualquer página | Tag do Google Ads (`gtag.js`) |
 | Lead | Informou o e-mail e avançou (etapa 24) | Tag, se `GOOGLE_ADS_LEAD_LABEL` existir |
-| Início de checkout | Clicou em "Garantir Meu Plano Alimentar Agora" | Tag, com o valor de `PAYMENT_AMOUNT`, se `GOOGLE_ADS_CHECKOUT_LABEL` existir |
+| Início de checkout | Clicou em "Garantir Meu Plano Alimentar Agora" | Tag, com o valor de `PAYMENT_AMOUNT`, se `GOOGLE_ADS_CHECKOUT_LABEL` existir. O botão espera a confirmação do gtag (até 1 s) antes de redirecionar |
 | Compra (`Purchase`) | Chegou o webhook de pagamento do Asaas | **Só pelo servidor**, pela Data Manager API, com o valor da cobrança |
 
 **Por que a Data Manager API.** Desde 15/06/2026 o Google não aceita integrações novas de conversão offline pelo `UploadClickConversions` da Google Ads API; o caminho para quem começa agora é a Data Manager API (`events:ingest`). Ela não pede *developer token*, só uma credencial com o escopo `datamanager` e acesso à conta do Google Ads.
