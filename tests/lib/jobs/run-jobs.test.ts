@@ -86,6 +86,8 @@ type Overrides = {
   /** Passo dos avisos de vencimento; por padrão não enfileira nada. */
   reminders?: (r: ReturnType<typeof createMemoryRepos>) => () => Promise<number>
   now?: () => Date
+  /** Etapa da liberação automática do plano; por padrão a rodada não recebe `releaseDue`. */
+  releaseDue?: () => Promise<number>
   /** Etapa do desconto na cobrança; por padrão a rodada não recebe `discounts`. */
   discounts?: () => Promise<number>
   /** Limpeza por retenção; por padrão a rodada não recebe `purge`. */
@@ -163,6 +165,7 @@ async function setup(patientCount = 1, o: Overrides = {}) {
     now,
     paymentDeadlineMs: 30_000,
     limits: LIMITS,
+    ...(o.releaseDue ? { releaseDue: o.releaseDue } : {}),
     ...(o.discounts ? { discounts: o.discounts } : {}),
     ...(o.purge ? { purge: o.purge } : {}),
     ...(o.meta ? { meta: o.meta } : {}),
@@ -567,6 +570,83 @@ describe("createRunJobs", () => {
     expect(summary).toEqual({ payments: 1, plans: 0, reminders: 0, notifications: 2, errors: 1 })
     expect(s.log.error).toHaveBeenCalledWith("job.reminders.error", { message: "db down" })
     expect([...s.repos.state.notifications.values()].map((n) => n.status)).toEqual(["sent", "sent"])
+  })
+
+  describe("liberação automática do plano", () => {
+    it("a ordem é gerações, releaseDue, avisos, descontos e notificações", async () => {
+      const order: string[] = []
+      const s = await setup(2, {
+        wrapSync: (real) => async (id, opts) => {
+          order.push("sync")
+          return real(id, opts)
+        },
+        wrapGenerate: (real) => async (id) => {
+          order.push("generate")
+          return real(id)
+        },
+        releaseDue: async () => {
+          order.push("releaseDue")
+          return 2
+        },
+        reminders: () => async () => {
+          order.push("reminders")
+          return 0
+        },
+        discounts: async () => {
+          order.push("discounts")
+          return 0
+        },
+        notifications: (r) => ({
+          ...r.notifications,
+          listDue: async (at, limit) => {
+            order.push("listDue")
+            return r.notifications.listDue(at, limit)
+          },
+        }),
+      })
+      await s.payAndQueueGeneration(s.paymentIds[1], 2)
+
+      const summary = await s.runJobs()
+
+      expect(order).toEqual(["sync", "generate", "releaseDue", "reminders", "discounts", "listDue"])
+      expect(summary).toMatchObject({ plans: 1, errors: 0, released: 2, discounts: 0 })
+    })
+
+    it("sem releaseDue, o resumo não tem a chave", async () => {
+      const s = await setup(1)
+
+      const summary = await s.runJobs()
+
+      expect(summary).not.toHaveProperty("released")
+    })
+
+    it("releaseDue que lança conta em errors e a rodada segue", async () => {
+      const s = await setup(1, {
+        releaseDue: async () => {
+          throw new Error("db down")
+        },
+      })
+
+      const summary = await s.runJobs()
+
+      expect(summary).toEqual({ payments: 1, plans: 0, reminders: 0, notifications: 2, errors: 1, released: 0 })
+      expect(s.log.error).toHaveBeenCalledWith("job.release_due.error", { message: "db down" })
+      expect([...s.repos.state.notifications.values()].map((n) => n.status)).toEqual(["sent", "sent"])
+    })
+
+    it("a mensagem de erro do releaseDue não vaza e-mail nem telefone", async () => {
+      const s = await setup(1, {
+        releaseDue: async () => {
+          throw new Error("falha para ana@example.com tel 11999990000")
+        },
+      })
+
+      await s.runJobs()
+
+      const text = loggedText(s.log)
+      expect(text).not.toContain("ana@example.com")
+      expect(text).not.toContain("11999990000")
+    })
   })
 
   describe("desconto na cobrança", () => {

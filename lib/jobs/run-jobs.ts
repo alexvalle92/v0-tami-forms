@@ -18,7 +18,8 @@ import type { SyncPayment } from "@/lib/services/sync-payment"
  * avisos de vencimento enfileirados na rodada; `errors`, as exceções. `conversions` (Purchase da Meta
  * tentados) só existe quando a rodada recebe `meta` ligado; `googleAdsConversions` (Purchase do Google Ads
  * tentados), só com `googleAds` ligado; `discounts` (cobranças que entraram na etapa do desconto, qualquer
- * desfecho) só existe quando a rodada recebe `discounts`.
+ * desfecho) só existe quando a rodada recebe `discounts`; `released` (planos liberados sozinhos na rodada)
+ * só existe quando ela recebe `releaseDue`.
  */
 export type RunSummary = {
   payments: number
@@ -29,6 +30,7 @@ export type RunSummary = {
   conversions?: number
   googleAdsConversions?: number
   discounts?: number
+  released?: number
 }
 
 /** Fila do Purchase do Google Ads. Com `enabled` falso a rodada nem lista: as linhas esperam o religamento. */
@@ -49,7 +51,9 @@ export type RunJobsMeta = {
 
 /**
  * Uma rodada do job: primeiro as cobranças vencidas (para que um link criado agora já seja enviado
- * na mesma rodada), depois as gerações de plano vencidas, em seguida o enfileiramento dos avisos de
+ * na mesma rodada), depois as gerações de plano vencidas, a liberação automática dos planos que já passaram
+ * do prazo (se `releaseDue` estiver configurado; a `plan_released` criada agora sai na mesma rodada),
+ * em seguida o enfileiramento dos avisos de
  * vencimento do plano (só dentro da janela de horário), o desconto nas cobranças de ontem (se `discounts`
  * estiver configurado; também só na janela) e por fim as notificações vencidas (as `plan_ready` de uma
  * geração concluída agora, os avisos enfileirados agora e as `payment_discount` criadas agora saem na mesma rodada), o
@@ -65,6 +69,8 @@ export function createRunJobs(d: {
   generatePlan: GeneratePlan
   dispatchNotification: DispatchNotification
   enqueueExpiryReminders: () => Promise<number>
+  /** Liberação automática dos planos vencidos (devolve os liberados); opcional, roda depois das gerações e uma falha só conta em `errors`. */
+  releaseDue?: () => Promise<number>
   /** Desconto nas cobranças de ontem (devolve as tentadas); opcional, roda antes das notificações e uma falha só conta em `errors`. */
   discounts?: () => Promise<number>
   /** Limpeza por retenção (devolve o total apagado); opcional, roda por último e uma falha só conta em `errors`. */
@@ -111,6 +117,16 @@ export function createRunJobs(d: {
       } catch (err) {
         summary.errors++
         d.log.error("job.plan.error", { generationId, message: safeErrorMessage(err) })
+      }
+    }
+
+    if (d.releaseDue) {
+      summary.released = 0
+      try {
+        summary.released = await d.releaseDue()
+      } catch (err) {
+        summary.errors++
+        d.log.error("job.release_due.error", { message: safeErrorMessage(err) })
       }
     }
 
