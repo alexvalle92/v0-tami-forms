@@ -127,7 +127,7 @@ PlanA admin → POST /api/admin/meal-plans/[id]/release
 ### 5.1 Serviço `releaseMealPlan` (`lib/services/release-meal-plan.ts`)
 
 `(mealPlanId: string, source: "manual" | "auto") => Promise<ReleaseResult>`, com
-`ReleaseResult = { status: "released"; notificationIds: string[] } | { status: "not_awaiting" } | { status: "not_found" }`.
+`ReleaseResult = { status: "released"; quizResponseId: string | null } | { status: "not_awaiting" } | { status: "not_found" }`.
 
 Chama `mealPlans.release(id, now)` e loga `plan.release.done` (`mealPlanId`, `source`) ou `plan.release.skipped` (`mealPlanId`, `source`, `reason`). Erro do repositório é propagado.
 
@@ -142,13 +142,13 @@ Mesma ordem de locks de `completeOnce` (paciente → plano), com `withTxRetry`:
 5. Outros planos `active` do paciente → `completed`.
 6. O plano → `active`, com as datas novas.
 7. `INSERT IGNORE` de `plan_released` nos canais habilitados (com `quiz_response_id` e `payment_id` do plano; a UNIQUE `(quiz_response_id, channel, kind)` evita duplicar). Plano sem `quiz_response_id` (caso que não deve existir para `awaiting_release`) não enfileira mensagem.
-8. Devolve `released` com os ids das notificações criadas.
+8. Devolve `released` com o `quiz_response_id` do plano (as `plan_released` pendentes saem pelo `dispatchForQuizResponse`, que já existe).
 
 ### 5.3 Endpoint `POST /api/meal-plans/release`
 
 - `Authorization: Bearer JOBS_TOKEN` (o mesmo de `/api/jobs/retry`); senão 401.
 - Corpo `{ "mealPlanId": "<uuid>" }`, estrito, até 1 KB; senão 400.
-- `released` → `200 { ok: true, released: true }` e despacha as `notificationIds` depois da resposta (mesmo `defer` de `/api/notifications/dispatch`; se falhar, o job envia).
+- `released` → `200 { ok: true, released: true }` e, depois da resposta (`after`), chama `dispatchForQuizResponse(quizResponseId)`; se falhar, o job envia.
 - `not_awaiting` → `200 { ok: true, released: false }`.
 - `not_found` → `404 { ok: false }`.
 - Exceção → `500 { ok: false }` (log sem corpo).
@@ -242,7 +242,7 @@ Planos já `active` no momento do deploy não mudam.
 **v0-tami-forms**
 - `autoReleaseAt`: todos os exemplos do §4, `paidAt` nulo, limites exatos de `start` e `end`, virada de mês.
 - `env`: padrões, branco como ausente, `0` aceito, negativo/texto/`HH:MM` inválido/`end <= start` rejeitados.
-- `releaseMealPlan`: `released` com ids, `not_awaiting`, `not_found`, logs sem dados pessoais.
+- `releaseMealPlan`: `released` com `quizResponseId`, `not_awaiting`, `not_found`, logs sem dados pessoais.
 - `runJobs`: a etapa roda entre gerações e notificações, filtra pela hora, não roda com minutos `0`, erro de um item não para os demais.
 - Handler `/api/meal-plans/release`: 401, 400, 404, `released` true e false, despacho após a resposta.
 - `generatePlan`/`complete`: o plano nasce `awaiting_release` e o anterior continua `active` (no teste de serviço, o que é passado ao repositório; a transação segue o padrão de `completeOnce`).
